@@ -17,9 +17,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install build dependencies
-        run: dkp-pacman -Syu --needed --noconfirm switch-curl switch-glfw switch-glm deko3d uam
-
       - name: Check out Borealis
         run: |
           git clone https://github.com/natinusala/borealis.git build/borealis

@@ -2,7 +2,7 @@
 
 nxtor is a game catalog browser and BitTorrent v1 client for Nintendo Switch with a Borealis interface.
 
-nxtor requires a user-supplied catalog. Create your own `nxtor.json` or use a publicly available catalog. [Create your own catalog](CATALOG.md)
+nxtor requires a user-supplied catalog. Install a local `nxtor.json` or point `settings.json` to a versioned catalog over HTTP or HTTPS. [Set up a catalog](CATALOG.md)
 
 ## Goal
 
@@ -63,11 +63,11 @@ git -C build/borealis checkout --detach 20e2d33b6c4ffce139ce304c503c04f5b94da920
 MSYS2_ARG_CONV_EXCL='-D' make -j4
 ```
 
-If you already have Borealis, run the final command to build nxtor. Copy `dist/nxtor/nxtor.nro` and your `nxtor.json` to `/switch/nxtor/` on the microSD card. The build copies `nxtor.json` to `dist/nxtor/` if you place it in the repository root before building. If you use a PEM bundle of root certificates to load covers over HTTPS, place it in the same folder as `cacert.pem`.
+If you already have Borealis, run the final command to build nxtor. Copy `dist/nxtor/nxtor.nro` and your `nxtor.json` or `settings.json` to `/switch/nxtor/` on the microSD card. The build copies either JSON file to `dist/nxtor/` if you place it in the repository root before building. To load catalogs or covers over HTTPS, place the PEM bundle of root certificates in the same folder as `cacert.pem`.
 
 **Application Mode is recommended** because it gives nxtor more memory for the catalog, images, and downloads. With default Atmosphère settings, hold **R** while launching an installed game from the HOME Menu. Keep holding **R** until the Homebrew Menu opens, then select **nxtor**.
 
-If nxtor cannot find the catalog, check that `nxtor.json` is in `/switch/nxtor/` on the microSD card, then press **X** on the error screen.
+If nxtor cannot find the local catalog, check that `nxtor.json` is in `/switch/nxtor/` on the microSD card, then press **X** on the error screen. For an HTTP catalog, check the connection and the `catalog.url` in `/switch/nxtor/settings.json`.
 
 ## Catalog and downloads
 

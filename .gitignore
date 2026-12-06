@@ -2,3 +2,4 @@
 /dist/
 *.torrent
 *.json
+!/tools/catalog.example.json

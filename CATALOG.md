@@ -43,3 +43,46 @@ Replace the example URLs with your own and add an object for each game.
 1. Copy `nxtor.json` to `/switch/nxtor/` on the microSD card, next to `nxtor.nro`.
 2. Launch nxtor on Nintendo Switch and open a game's details to check the cover, screenshots, and description.
 3. After editing the catalog, replace the file on the microSD card and restart nxtor. If nxtor is already showing a catalog error, press **X** after replacing the file to try loading it again.
+
+## Use a catalog over HTTP or HTTPS
+
+Host a UTF-8 JSON object with a `version` and a `games` array. Use the same game fields as in the local catalog. The entire response can be up to 32 MiB.
+
+```json
+{
+  "version": 1,
+  "games": [
+    { "title": "My Game" }
+  ]
+}
+```
+
+Put `/switch/nxtor/settings.json` on the microSD card with the following content. If you already have this file, add `url` and `refresh_seconds` to its `catalog` section.
+
+```json
+{
+  "catalog": {
+    "url": "https://example.com/nxtor.json",
+    "refresh_seconds": 3600
+  }
+}
+```
+
+Set `refresh_seconds` to a positive integer in seconds. The default is `3600` (one hour). For HTTPS, put `cacert.pem` in `/switch/nxtor/` as described above. Restart nxtor after editing `settings.json`.
+
+With a URL configured, nxtor downloads the catalog at launch and checks it again at the configured interval while the app is running. It opens a saved copy immediately when available. Increase the positive integer `version` whenever you publish changes. nxtor applies a download only when its version is higher than the saved version for that URL. If a check fails, nxtor keeps showing the last saved catalog and retries at the next interval. On the first download, you can also press **X** after an error to try again immediately.
+
+To switch back to the local `nxtor.json`, remove `catalog.url` from `settings.json` and restart nxtor.
+
+## Test on a Switch over the local network
+
+1. Connect the PC and Switch to the same local network. Run the server from the repository root with Python 3, replacing `192.168.1.23` with your PC's LAN IPv4 address. On Windows, run `ipconfig` to find the address of the active network adapter.
+
+   ```sh
+   python tools/catalog_server.py 192.168.1.23
+   ```
+
+2. Copy the printed JSON to `/switch/nxtor/settings.json` on the Switch microSD card and launch nxtor. If that file already exists, update `url` and `refresh_seconds` in its `catalog` section. The first download should show **LAN Catalog Test**.
+3. Edit the title in `tools/catalog.example.json`, save it with the same `version`, and wait one check interval. The Switch should keep the old title. Increase `version` and save again. The new title should appear on the next check, within about five seconds.
+
+The server reads the file on every request. To serve your own versioned catalog, pass its path as the second argument. Use `--port` if you need a port other than `8080`.

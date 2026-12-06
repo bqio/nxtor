@@ -15,7 +15,8 @@ struct Game {
 };
 
 enum class CatalogLoad {
-    Ready, Missing, OpenError, ReadError, Empty, TooLarge, InvalidJson, Loading, WorkerError, Cancelled
+    Ready, Missing, OpenError, ReadError, Empty, TooLarge, InvalidJson, Loading, WorkerError, Cancelled,
+    Unchanged, InvalidSettings, NetworkError, CacheError
 };
 
 struct CatalogSource {
@@ -60,8 +61,12 @@ public:
     const std::vector<Game> &games() const { return entries; }
 
 private:
-    CatalogLoad load(const std::string &path, const std::atomic_bool &cancelled);
+    friend class RemoteCatalog;
+    static constexpr size_t max_file_size = 32 * 1024 * 1024;
+    CatalogLoad load(const std::string &path, const std::atomic_bool &cancelled,
+                     bool require_version = false, uint64_t current_version = 0);
     std::vector<Game> entries;
+    uint64_t version = 0;
 };
 
 std::string application_directory(const char *executable);

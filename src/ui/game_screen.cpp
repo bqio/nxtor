@@ -377,7 +377,7 @@ namespace ui
         }
 
         App &app;
-        const Game &game;
+        const Game game;
         std::function<void()> refresh_favorites;
         const bool initially_favorite;
         size_t selected = 0;

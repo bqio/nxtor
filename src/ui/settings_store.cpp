@@ -1,12 +1,14 @@
 #include "screens.hpp"
 #include "diagnostics/diagnostics.hpp"
 
+#include <curl/curl.h>
 #include <nlohmann/json.hpp>
 
 #include <cerrno>
 #include <cstdio>
 #include <fcntl.h>
 #include <fstream>
+#include <limits>
 #include <unistd.h>
 
 extern "C"
@@ -23,6 +25,7 @@ namespace ui
         constexpr char path[] = "sdmc:/switch/nxtor/settings.json";
         constexpr char backup[] = "sdmc:/switch/nxtor/settings.json.bak";
         constexpr char pending[] = "sdmc:/switch/nxtor/settings.json.tmp";
+        constexpr size_t max_settings_size = 16 * 1024;
 
         bool valid_number(const Json &value, unsigned min, unsigned max)
         {
@@ -34,7 +37,7 @@ namespace ui
         {
             std::ifstream input(file, std::ios::binary | std::ios::ate);
             const auto size = input.tellg();
-            if (size <= 0 || size > 4096)
+            if (size <= 0 || size > static_cast<std::streamoff>(max_settings_size))
                 return nullptr;
             input.seekg(0);
             std::string text(static_cast<size_t>(size), '\0');
@@ -42,27 +45,60 @@ namespace ui
                 return nullptr;
 
             const auto data = Json::parse(text, nullptr, false);
-            if (!data.is_object() || !data.contains("catalog") || !data.contains("downloads"))
-                return nullptr;
-            const auto &catalog = data["catalog"];
-            const auto &downloads = data["downloads"];
-            if (!catalog.is_object() || !downloads.is_object())
+            if (!data.is_object()
+                || (data.contains("catalog") && !data["catalog"].is_object())
+                || (data.contains("downloads") && !data["downloads"].is_object()))
                 return nullptr;
 
-            const auto field = [](const Json &object, const char *key) {
-                const auto value = object.find(key);
-                return value == object.end() ? Json(nullptr) : *value;
+            const auto catalog = data.value("catalog", Json::object());
+            const auto downloads = data.value("downloads", Json::object());
+            const auto valid_optional_number = [](const Json &section, const char *key, unsigned min, unsigned max) {
+                const auto value = section.find(key);
+                return value == section.end() || valid_number(*value, min, max);
             };
-            const auto format = field(downloads, "sd_format");
-            if (!valid_number(field(catalog, "sort"), 0, static_cast<unsigned>(CatalogOptions::Sort::Size))
-                || !valid_number(field(catalog, "filter"), 0, static_cast<unsigned>(CatalogOptions::Filter::Favorites))
-                || !field(catalog, "descending").is_boolean()
-                || !valid_number(field(downloads, "peer_limit"), 1, MAX_DOWNLOAD_PEERS)
-                || !valid_number(field(downloads, "idle_seconds"), 1, 3600)
-                || !field(downloads, "dht").is_boolean() || !field(downloads, "pex").is_boolean()
-                || (format != "Auto" && format != "FAT32" && format != "exFAT"))
+            const auto valid_optional_bool = [](const Json &section, const char *key) {
+                const auto value = section.find(key);
+                return value == section.end() || value->is_boolean();
+            };
+            const auto format = downloads.find("sd_format");
+            if (!valid_optional_number(catalog, "sort", 0, static_cast<unsigned>(CatalogOptions::Sort::Size))
+                || !valid_optional_number(catalog, "filter", 0, static_cast<unsigned>(CatalogOptions::Filter::Favorites))
+                || !valid_optional_bool(catalog, "descending")
+                || !valid_optional_number(downloads, "peer_limit", 1, MAX_DOWNLOAD_PEERS)
+                || !valid_optional_number(downloads, "idle_seconds", 1, 3600)
+                || !valid_optional_bool(downloads, "dht") || !valid_optional_bool(downloads, "pex")
+                || (format != downloads.end() && *format != "Auto" && *format != "FAT32" && *format != "exFAT"))
                 return nullptr;
             return data;
+        }
+
+        RemoteCatalogSettings read_remote_catalog(const Json &catalog)
+        {
+            RemoteCatalogSettings remote;
+            const auto url = catalog.find("url");
+            if (url == catalog.end() || *url == "")
+                return remote;
+            if (!url->is_string())
+            {
+                remote.valid = false;
+                return remote;
+            }
+            remote.url = url->get<std::string>();
+            auto *parsed = curl_url();
+            remote.valid = parsed && (remote.url.compare(0, 7, "http://") == 0
+                                      || remote.url.compare(0, 8, "https://") == 0)
+                           && remote.url.find('\0') == std::string::npos
+                           && curl_url_set(parsed, CURLUPART_URL, remote.url.c_str(), CURLU_DISALLOW_USER) == CURLUE_OK;
+            if (parsed)
+                curl_url_cleanup(parsed);
+            if (const auto seconds = catalog.find("refresh_seconds"); seconds != catalog.end())
+            {
+                if (valid_number(*seconds, 1, std::numeric_limits<uint32_t>::max()))
+                    remote.refresh_seconds = seconds->get<uint32_t>();
+                else
+                    remote.valid = false;
+            }
+            return remote;
         }
 
         bool remove_if_present(const char *file)
@@ -83,20 +119,28 @@ namespace ui
             return;
         }
 
-        const auto &catalog_data = data["catalog"];
+        const auto catalog_data = data.value("catalog", Json::object());
+        remote_catalog_settings = read_remote_catalog(catalog_data);
         auto &options = catalog_view.options;
-        options.sort = static_cast<CatalogOptions::Sort>(catalog_data["sort"].get<unsigned>());
-        options.descending = catalog_data["descending"].get<bool>();
-        options.filter = static_cast<CatalogOptions::Filter>(catalog_data["filter"].get<unsigned>());
+        options.sort = static_cast<CatalogOptions::Sort>(catalog_data.value("sort", static_cast<unsigned>(options.sort)));
+        options.descending = catalog_data.value("descending", options.descending);
+        options.filter = static_cast<CatalogOptions::Filter>(catalog_data.value("filter", static_cast<unsigned>(options.filter)));
 
-        const auto &downloads = data["downloads"];
-        const auto &format = downloads["sd_format"];
-        queue.set_sd_format(format == "Auto" ? std::nullopt : std::optional<bool>(format == "exFAT"));
+        const auto downloads = data.value("downloads", Json::object());
+        if (const auto format = downloads.find("sd_format"); format != downloads.end())
+            queue.set_sd_format(*format == "Auto" ? std::nullopt : std::optional<bool>(*format == "exFAT"));
         auto &swarm = settings.swarm;
-        swarm.peer_limit = downloads["peer_limit"].get<size_t>();
-        swarm.idle_seconds = downloads["idle_seconds"].get<unsigned>();
-        swarm.dht = downloads["dht"].get<bool>();
-        swarm.pex = downloads["pex"].get<bool>();
+        swarm.peer_limit = downloads.value("peer_limit", swarm.peer_limit);
+        swarm.idle_seconds = downloads.value("idle_seconds", swarm.idle_seconds);
+        swarm.dht = downloads.value("dht", bool(swarm.dht));
+        swarm.pex = downloads.value("pex", bool(swarm.pex));
+        if (!catalog_data.contains("sort") || !catalog_data.contains("descending") || !catalog_data.contains("filter")
+            || !downloads.contains("sd_format") || !downloads.contains("peer_limit") || !downloads.contains("idle_seconds")
+            || !downloads.contains("dht") || !downloads.contains("pex"))
+        {
+            settings_changed();
+            return;
+        }
         queue.settings_migrated();
         catalog_view.settings_migrated();
     }
@@ -106,15 +150,22 @@ namespace ui
         const auto &options = catalog_view.options;
         const auto &swarm = settings.swarm;
         const auto format = queue.sd_format();
-        const Json data{
-            {"catalog", {{"sort", static_cast<int>(options.sort)}, {"descending", options.descending},
-                         {"filter", static_cast<int>(options.filter)}}},
-            {"downloads", {{"sd_format", !format ? "Auto" : *format ? "exFAT" : "FAT32"},
-                           {"peer_limit", swarm.peer_limit}, {"idle_seconds", swarm.idle_seconds},
-                           {"dht", bool(swarm.dht)}, {"pex", bool(swarm.pex)}}}
-        };
+        auto data = read_settings(path);
+        const bool preserve_main = !data.is_null();
+        if (!preserve_main)
+            data = read_settings(backup);
+        auto &catalog = data["catalog"];
+        catalog["sort"] = static_cast<int>(options.sort);
+        catalog["descending"] = options.descending;
+        catalog["filter"] = static_cast<int>(options.filter);
+        auto &downloads = data["downloads"];
+        downloads["sd_format"] = !format ? "Auto" : *format ? "exFAT" : "FAT32";
+        downloads["peer_limit"] = swarm.peer_limit;
+        downloads["idle_seconds"] = swarm.idle_seconds;
+        downloads["dht"] = bool(swarm.dht);
+        downloads["pex"] = bool(swarm.pex);
         const auto text = data.dump(2) + '\n';
-        if (!storage_mkdirs(settings_directory))
+        if (text.size() > max_settings_size || !storage_mkdirs(settings_directory))
             return false;
         const int fd = open(pending, O_WRONLY | O_CREAT | O_TRUNC, 0666);
         if (fd < 0)
@@ -125,7 +176,7 @@ namespace ui
             return false;
 
         // Preserve the last readable settings while installing the new file on FAT32.
-        if (!read_settings(path).is_null())
+        if (preserve_main)
         {
             if (!remove_if_present(backup) || rename(path, backup) != 0)
                 return false;

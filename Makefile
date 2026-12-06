@@ -30,11 +30,11 @@ include gui.mk
 
 OBJECTS := $(APP_OBJECTS) $(GUI_OBJECTS)
 
-NXTOR_JSON := $(if $(wildcard nxtor.json),$(DIST)/nxtor.json)
+CATALOG_INPUTS := $(addprefix $(DIST)/,$(wildcard nxtor.json settings.json))
 
 .PHONY: all dist print-version
 all: dist
-dist: $(DIST_TARGET).nro $(NXTOR_JSON)
+dist: $(DIST_TARGET).nro $(CATALOG_INPUTS)
 
 print-version:
 	@printf '%s\n' '$(APP_VERSION)'
@@ -42,10 +42,10 @@ print-version:
 $(DIST):
 	mkdir -p "$@"
 
-$(DIST)/nxtor.json: nxtor.json | $(DIST)
+$(DIST)/nxtor.json $(DIST)/settings.json: $(DIST)/%.json: %.json | $(DIST)
 	cp "$<" "$@"
 
-$(DIST_TARGET).nro: $(TARGET).nro $(NXTOR_JSON) | $(DIST)
+$(DIST_TARGET).nro: $(TARGET).nro | $(DIST)
 	cp "$<" "$@"
 
 $(TARGET).nro: $(TARGET).elf $(TARGET).nacp $(APP_ICON) $(GUI_ASSETS)

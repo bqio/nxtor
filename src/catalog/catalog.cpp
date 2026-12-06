@@ -256,9 +256,9 @@ bool CatalogViewState::set_favorite(const Game &game, bool favorite)
     return false;
 }
 
-CatalogLoad Catalog::load(const std::string &path, const std::atomic_bool &cancelled)
+CatalogLoad Catalog::load(const std::string &path, const std::atomic_bool &cancelled,
+                          bool require_version, uint64_t current_version)
 {
-    constexpr long max_catalog_size = 32 * 1024 * 1024;
     const auto started = Clock::now();
     std::unique_ptr<std::FILE, decltype(&std::fclose)> file(std::fopen(path.c_str(), "rb"), std::fclose);
     if (!file)
@@ -272,18 +272,43 @@ CatalogLoad Catalog::load(const std::string &path, const std::atomic_bool &cance
         return CatalogLoad::ReadError;
     if (size == 0)
         return CatalogLoad::Empty;
-    if (size > max_catalog_size)
+    if (static_cast<size_t>(size) > max_file_size)
         return CatalogLoad::TooLarge;
     std::vector<Game> games;
+    bool envelope = false, games_array = false;
+    std::string key;
+    uint64_t next_version = 0;
+    bool duplicate_field = false, seen_version = false, seen_games = false;
     // Extract each record and discard its JSON tree before parsing the next one.
-    auto collect = [&games](int depth, Json::parse_event_t event, Json &value)
+    auto collect = [&](int depth, Json::parse_event_t event, Json &value)
     {
-        if (depth == 1 && event == Json::parse_event_t::object_end)
+        using Event = Json::parse_event_t;
+        if (depth == 0 && event == Event::object_start)
+            envelope = true;
+        if (envelope && depth == 1)
         {
-            auto game = read_game(value);
-            if (!game.title.empty())
+            if (event == Event::key)
             {
-                games.push_back(std::move(game));
+                key = value.get<std::string>();
+                if (key == "version")
+                    duplicate_field |= std::exchange(seen_version, true);
+                if (key == "games")
+                    duplicate_field |= std::exchange(seen_games, true);
+            }
+            if (event == Event::value && key == "version" && value.is_number_unsigned())
+                next_version = value.get<uint64_t>();
+            if (event == Event::array_start)
+                games_array = key == "games";
+            if (event == Event::array_end)
+                games_array = false;
+        }
+        if (event == Event::object_end && ((!envelope && depth == 1) || (games_array && depth == 2)))
+        {
+            if (!duplicate_field && (!next_version || next_version > current_version))
+            {
+                auto game = read_game(value);
+                if (!game.title.empty())
+                    games.push_back(std::move(game));
             }
             return false;
         }
@@ -304,9 +329,18 @@ CatalogLoad Catalog::load(const std::string &path, const std::atomic_bool &cance
                     milliseconds(parse_elapsed - reader.read_time));
     if (std::ferror(file.get()))
         return CatalogLoad::ReadError;
-    if (!parsed.is_array())
+    if (envelope)
+    {
+        const auto array = parsed.find("games");
+        if (duplicate_field || !next_version || array == parsed.end() || !array->is_array())
+            return CatalogLoad::InvalidJson;
+        if (next_version <= current_version)
+            return CatalogLoad::Unchanged;
+    }
+    else if (require_version || !parsed.is_array())
         return CatalogLoad::InvalidJson;
     entries = std::move(games);
+    version = next_version;
     return CatalogLoad::Ready;
 }
 

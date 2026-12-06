@@ -3,6 +3,7 @@
 #include "artwork.hpp"
 #include "bittorrent/download_queue.hpp"
 #include "catalog/catalog.hpp"
+#include "catalog/remote_catalog.hpp"
 
 #include <functional>
 #include <utility>
@@ -21,10 +22,13 @@ namespace ui
     struct App
     {
         App(std::string directory, bool networking)
-            : directory(std::move(directory)), queue(networking, "sdmc:/switch/nxtor"), artwork(networking) {}
+            : directory(std::move(directory)), networking(networking),
+              queue(networking, "sdmc:/switch/nxtor"), artwork(networking) {}
 
         const std::string directory;
+        const bool networking;
         Catalog catalog;
+        RemoteCatalogSettings remote_catalog_settings;
         DownloadQueue queue;
         ArtworkLoader artwork;
         SwitchOptions settings = switch_default_options();

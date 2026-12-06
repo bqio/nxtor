@@ -2,6 +2,11 @@ name: Build nxtor
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish a GitHub Release for the version in the Makefile
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -10,10 +15,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     container: devkitpro/devkita64
+    outputs:
+      version: ${{ steps.build.outputs.version }}
 
     steps:
       - name: Check out nxtor
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           persist-credentials: false
 
@@ -30,8 +37,55 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Upload the Switch binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: nxtor-${{ steps.build.outputs.version }}
           path: dist/nxtor/nxtor.nro
           if-no-files-found: error
+
+  release:
+    if: inputs.publish_release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out the built commit and tags
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the Switch binary
+        uses: actions/download-artifact@v7
+        with:
+          name: nxtor-${{ needs.build.outputs.version }}
+          path: release
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            if [[ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$GITHUB_SHA" ]]; then
+              echo "::error::Tag $tag points to a different commit. Set a new version in the Makefile."
+              exit 1
+            fi
+          fi
+
+          range="$GITHUB_SHA"
+          if previous=$(git describe --tags --match 'v[0-9]*' --exclude "$tag" --abbrev=0 "$GITHUB_SHA"); then
+            range="$previous..$GITHUB_SHA"
+          fi
+          notes="$RUNNER_TEMP/nxtor-release-notes.md"
+          {
+            printf '## Changes\n\n'
+            git log --format='- %s (%h)' "$range"
+          } > "$notes"
+          gh release create "$tag" release/nxtor.nro \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "nxtor $VERSION" --notes-file "$notes"

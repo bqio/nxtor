@@ -63,6 +63,15 @@ $(OUTPUT)/borealis/lib/core/view.cpp.o: $(BOREALIS_PATCHED_DIR)/view.cpp $(GUI_M
 	@mkdir -p "$(@D)"
 	$(CXX) $(GUI_INCLUDES) $(CPPFLAGS) $(GUI_CXXFLAGS) -MMD -MP -c "$<" -o "$@"
 
+$(BOREALIS_PATCHED_DIR)/label.cpp: $(BOREALIS_PATH)/library/lib/views/label.cpp patches/borealis-label-ellipsis.patch gui.mk
+	@mkdir -p "$(@D)"
+	tr -d '\r' < "$<" > "$@"
+	git apply --no-index --directory="$(BOREALIS_PATCHED_DIR)" "patches/borealis-label-ellipsis.patch" || { rm -f "$@"; exit 1; }
+
+$(OUTPUT)/borealis/lib/views/label.cpp.o: $(BOREALIS_PATCHED_DIR)/label.cpp $(GUI_MAKEFILES)
+	@mkdir -p "$(@D)"
+	$(CXX) $(GUI_INCLUDES) $(CPPFLAGS) $(GUI_CXXFLAGS) -MMD -MP -c "$<" -o "$@"
+
 $(BOREALIS_PATCHED_DIR)/switch_audio.cpp: $(BOREALIS_PATH)/library/lib/platforms/switch/switch_audio.cpp patches/borealis-startup-sound.patch gui.mk
 	@mkdir -p "$(@D)"
 	tr -d '\r' < "$<" > "$@"

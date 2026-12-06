@@ -1,0 +1,61 @@
+--- a/label.cpp
++++ b/label.cpp
+@@ -517,8 +517,56 @@
+         return;
+     }
+
+-    // Prebake clipping
+-    if (width < this->requiredWidth && !this->isWrapping)
++    // Yoga can skip measuring labels with fixed dimensions. Measure the actual
++    // text here against the final width, including any space reserved by siblings.
++    if (this->singleLine)
++    {
++        auto* vg = Application::getNVGContext();
++        nvgSave(vg);
++        nvgFontSize(vg, this->fontSize);
++        nvgFontFaceId(vg, this->font);
++        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_BASELINE);
++
++        auto fits = [vg, width](const std::string& text) {
++            float bounds[4];
++            float advance = nvgTextBounds(vg, 0, 0, text.c_str(), nullptr, bounds);
++            return std::max(advance, bounds[2]) <= width;
++        };
++
++        this->truncatedText = this->fullText;
++        if (!fits(this->fullText))
++        {
++            this->truncatedText.clear();
++            if (fits(ELLIPSIS))
++            {
++                this->truncatedText = ELLIPSIS;
++                size_t lower = 0;
++                size_t upper = this->fullText.size();
++                while (lower < upper)
++                {
++                    size_t middle = lower + (upper - lower + 1) / 2;
++                    size_t end = middle;
++                    // Keep the prefix at a UTF-8 code point boundary.
++                    while (end > 0 && end < this->fullText.size()
++                           && (static_cast<unsigned char>(this->fullText[end]) & 0xC0) == 0x80)
++                        --end;
++
++                    auto candidate = trim(this->fullText.substr(0, end)) + ELLIPSIS;
++                    if (fits(candidate))
++                    {
++                        this->truncatedText = std::move(candidate);
++                        lower = middle;
++                    }
++                    else
++                    {
++                        upper = middle - 1;
++                    }
++                }
++            }
++        }
++        nvgRestore(vg);
++    }
++    else if (width < this->requiredWidth && !this->isWrapping)
+     {
+         // Compute the position of the ellipsis (in chars), should the string be truncated
+         // Use an approximation based on the text width and ellipsis width

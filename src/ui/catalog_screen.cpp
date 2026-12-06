@@ -272,6 +272,8 @@ namespace ui
             selection->setCornerRadius(6);
             selection->setBackgroundColor(nvgRGBA(127, 127, 127, 24));
             selected_title = label("", 19, true);
+            selected_title->setAutoAnimate(false);
+            selected_title->setWidth(0);
             selected_title->setGrow(1);
             selected_title->setShrink(1);
             selected_meta = label("", 16, true);

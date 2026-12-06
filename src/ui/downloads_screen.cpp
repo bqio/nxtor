@@ -61,7 +61,9 @@ namespace ui
             auto *overlay = new ModalOverlay();
             auto *panel = modal_panel(960, "Remove download?");
 
-            auto *title = label(app.queue.items()[index].title, 23);
+            auto *title = label(app.queue.items()[index].title, 23, true);
+            title->setWidthPercentage(100);
+            title->setAutoAnimate(false);
             panel->addView(title);
             confirmation_size = label("", 20, true);
             confirmation_size->setMarginTop(16);
@@ -264,6 +266,8 @@ namespace ui
             summary->setCornerRadius(8);
             summary->setBackgroundColor(nvgRGBA(127, 127, 127, 24));
             name = label("", 26, true);
+            name->setWidthPercentage(100);
+            name->setAutoAnimate(false);
             status = label("", 20, true);
             detail = label("", 16, true);
             for (auto *line : {name, status, detail})
@@ -309,11 +313,11 @@ namespace ui
                 auto *line = new brls::Box(brls::Axis::ROW);
                 line->setAlignItems(brls::AlignItems::CENTER);
                 auto *title = label("", 18, true);
-                title->setWidthPercentage(50);
-                title->setShrink(0);
+                title->setWidth(0);
+                title->setGrow(1);
+                title->setAutoAnimate(false);
                 title->setMarginRight(16);
                 auto *state = label("", 15, true);
-                state->setWidthPercentage(48);
                 state->setShrink(0);
                 state->setHorizontalAlign(brls::HorizontalAlign::RIGHT);
                 line->addView(title);

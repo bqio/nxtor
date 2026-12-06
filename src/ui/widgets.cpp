@@ -167,6 +167,9 @@ namespace ui
         auto *view = new brls::Box(brls::Axis::COLUMN);
         view->setPadding(28, horizontal_padding, 18, horizontal_padding);
         auto *heading = label(title, title_font_size, true);
+        heading->setAutoAnimate(false);
+        if (!subtitle && !header_right)
+            heading->setWidthPercentage(100);
         brls::View *header = heading;
         if (subtitle || header_right)
         {

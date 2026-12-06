@@ -72,9 +72,26 @@ namespace ui
             return data;
         }
 
+        bool valid_catalog_url(const std::string &url)
+        {
+            auto *parsed = curl_url();
+            const bool valid = parsed && (url.compare(0, 7, "http://") == 0 || url.compare(0, 8, "https://") == 0)
+                               && url.find('\0') == std::string::npos
+                               && curl_url_set(parsed, CURLUPART_URL, url.c_str(), CURLU_DISALLOW_USER) == CURLUE_OK;
+            if (parsed)
+                curl_url_cleanup(parsed);
+            return valid;
+        }
+
         RemoteCatalogSettings read_remote_catalog(const Json &catalog)
         {
             RemoteCatalogSettings remote;
+            const auto seconds = catalog.find("refresh_seconds");
+            const bool valid_interval = seconds == catalog.end()
+                || valid_number(*seconds, 1, std::numeric_limits<uint32_t>::max());
+            if (seconds != catalog.end() && valid_interval)
+                remote.refresh_seconds = seconds->get<uint32_t>();
+
             const auto url = catalog.find("url");
             if (url == catalog.end() || *url == "")
                 return remote;
@@ -84,20 +101,7 @@ namespace ui
                 return remote;
             }
             remote.url = url->get<std::string>();
-            auto *parsed = curl_url();
-            remote.valid = parsed && (remote.url.compare(0, 7, "http://") == 0
-                                      || remote.url.compare(0, 8, "https://") == 0)
-                           && remote.url.find('\0') == std::string::npos
-                           && curl_url_set(parsed, CURLUPART_URL, remote.url.c_str(), CURLU_DISALLOW_USER) == CURLUE_OK;
-            if (parsed)
-                curl_url_cleanup(parsed);
-            if (const auto seconds = catalog.find("refresh_seconds"); seconds != catalog.end())
-            {
-                if (valid_number(*seconds, 1, std::numeric_limits<uint32_t>::max()))
-                    remote.refresh_seconds = seconds->get<uint32_t>();
-                else
-                    remote.valid = false;
-            }
+            remote.valid = valid_interval && valid_catalog_url(remote.url);
             return remote;
         }
 
@@ -145,7 +149,7 @@ namespace ui
         catalog_view.settings_migrated();
     }
 
-    bool App::save_settings()
+    bool App::save_settings(const RemoteCatalogSettings *remote)
     {
         const auto &options = catalog_view.options;
         const auto &swarm = settings.swarm;
@@ -158,6 +162,14 @@ namespace ui
         catalog["sort"] = static_cast<int>(options.sort);
         catalog["descending"] = options.descending;
         catalog["filter"] = static_cast<int>(options.filter);
+        if (remote)
+        {
+            if (remote->url.empty())
+                catalog.erase("url");
+            else
+                catalog["url"] = remote->url;
+            catalog["refresh_seconds"] = remote->refresh_seconds;
+        }
         auto &downloads = data["downloads"];
         downloads["sd_format"] = !format ? "Auto" : *format ? "exFAT" : "FAT32";
         downloads["peer_limit"] = swarm.peer_limit;
@@ -189,6 +201,27 @@ namespace ui
         queue.settings_migrated();
         catalog_view.settings_migrated();
         return true;
+    }
+
+    const char *App::set_remote_catalog(std::string url, uint32_t refresh_seconds)
+    {
+        if (!url.empty() && !valid_catalog_url(url))
+            return "Enter a valid HTTP or HTTPS catalog URL";
+        if (!refresh_seconds)
+            return "Enter a positive refresh interval in seconds";
+        if (remote_catalog_settings.valid && url == remote_catalog_settings.url
+            && refresh_seconds == remote_catalog_settings.refresh_seconds)
+            return nullptr;
+
+        RemoteCatalogSettings remote{std::move(url), refresh_seconds};
+        if (!save_settings(&remote))
+        {
+            diagnostics_log("settings: could not save remote catalog settings");
+            return "Could not save catalog settings to the microSD card";
+        }
+        remote_catalog_settings = std::move(remote);
+        settings_dirty = false;
+        return nullptr;
     }
 
     void App::settings_changed()

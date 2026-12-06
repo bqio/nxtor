@@ -246,6 +246,7 @@ int main(int argc, char **argv)
                 ui::refresh_downloads(app);
             }
             ui::refresh_catalog(*catalog);
+            ui::refresh_catalog_options(app);
             ui::refresh_download_removal(app);
             ui::refresh_lan_test(app);
             if (const auto cleared = app.artwork.take_cache_clear_result())

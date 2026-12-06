@@ -36,7 +36,7 @@ Replace the example URLs with your own and add an object for each game.
 
 - Use public HTTPS URLs that serve JPEG or PNG files directly. A resolution of `1280×720` or lower is usually enough for covers and screenshots. nxtor accepts images up to 4 MiB, with up to 4,096 pixels on either side and 4,194,304 pixels total.
 - **Choose a CDN with servers close to your players.** For a personal catalog, use the network your Switch connects to when comparing CDNs. Test how quickly the same set of covers loads from each CDN on that network. A nearby CDN server usually reduces load times. [How CDNs work](https://developers.cloudflare.com/reference-architecture/architectures/cdn/)
-- To load images over HTTPS, place `cacert.pem` in `/switch/nxtor/` on the microSD card. Download the root certificate bundle from curl. [curl CA bundle](https://curl.se/docs/caextract.html)
+- For HTTPS, nxtor uses the Switch's trusted certificates. You can also supply a PEM certificate bundle as `/switch/nxtor/cacert.pem`. [curl CA bundle](https://curl.se/docs/caextract.html)
 
 ## Install the catalog
 
@@ -57,7 +57,9 @@ Host a UTF-8 JSON object with a `version` and a `games` array. Use the same game
 }
 ```
 
-Put `/switch/nxtor/settings.json` on the microSD card with the following content. If you already have this file, add `url` and `refresh_seconds` to its `catalog` section.
+Launch nxtor with no local `nxtor.json` on the microSD card. Open **− (Settings) → Catalog** and enter the **Catalog URL** and **Refresh interval**. Saving the URL starts the first download and saves the settings to the microSD card.
+
+You can also configure `/switch/nxtor/settings.json` before launch. If you already have this file, add `url` and `refresh_seconds` to its `catalog` section.
 
 ```json
 {
@@ -68,11 +70,13 @@ Put `/switch/nxtor/settings.json` on the microSD card with the following content
 }
 ```
 
-Set `refresh_seconds` to a positive integer in seconds. The default is `3600` (one hour). For HTTPS, put `cacert.pem` in `/switch/nxtor/` as described above. Restart nxtor after editing `settings.json`.
+Set `refresh_seconds` to a positive integer in seconds. The default is `3600` (one hour). For HTTPS, nxtor uses the same certificate settings as for images. Restart nxtor after editing `settings.json`.
+
+Once a remote catalog is configured, open **− (Settings) → Catalog** to edit the URL or refresh interval without restarting. This screen shows the saved version, the last update, and the result of the last check. Select **Check for updates** to check immediately.
 
 With a URL configured, nxtor downloads the catalog at launch and checks it again at the configured interval while the app is running. It opens a saved copy immediately when available. Increase the positive integer `version` whenever you publish changes. nxtor applies a download only when its version is higher than the saved version for that URL. If a check fails, nxtor keeps showing the last saved catalog and retries at the next interval. On the first download, you can also press **X** after an error to try again immediately.
 
-To switch back to the local `nxtor.json`, remove `catalog.url` from `settings.json` and restart nxtor.
+A local `nxtor.json` takes priority when present. Remove it and restart nxtor to use the saved URL again.
 
 ## Test on a Switch over the local network
 
@@ -82,7 +86,7 @@ To switch back to the local `nxtor.json`, remove `catalog.url` from `settings.js
    python tools/catalog_server.py 192.168.1.23
    ```
 
-2. Copy the printed JSON to `/switch/nxtor/settings.json` on the Switch microSD card and launch nxtor. If that file already exists, update `url` and `refresh_seconds` in its `catalog` section. The first download should show **LAN Catalog Test**.
+2. Launch nxtor without a local `nxtor.json` and enter the printed URL in **− (Settings) → Catalog**. Set **Refresh interval** to `5`. The first download should show **LAN Catalog Test**.
 3. Edit the title in `tools/catalog.example.json`, save it with the same `version`, and wait one check interval. The Switch should keep the old title. Increase `version` and save again. The new title should appear on the next check, within about five seconds.
 
 The server reads the file on every request. To serve your own versioned catalog, pass its path as the second argument. Use `--port` if you need a port other than `8080`.

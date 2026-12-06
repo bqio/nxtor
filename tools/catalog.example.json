@@ -1,8 +1,8 @@
 {
-  "version": 2,
+  "version": 1,
   "games": [
     {
-      "title": "LAN Catalog Test 2",
+      "title": "LAN Catalog Test",
       "description": "Change the title and increase version to test catalog refresh."
     }
   ]

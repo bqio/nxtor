@@ -63,7 +63,7 @@ git -C build/borealis checkout --detach 20e2d33b6c4ffce139ce304c503c04f5b94da920
 MSYS2_ARG_CONV_EXCL='-D' make -j4
 ```
 
-If you already have Borealis, run the final command to build nxtor. Copy `dist/nxtor/nxtor.nro` and your `nxtor.json` or `settings.json` to `/switch/nxtor/` on the microSD card. The build copies either JSON file to `dist/nxtor/` if you place it in the repository root before building. To load catalogs or covers over HTTPS, place the PEM bundle of root certificates in the same folder as `cacert.pem`.
+If you already have Borealis, run the final command to build nxtor. Copy `dist/nxtor/nxtor.nro` to `/switch/nxtor/` on the microSD card. To use a remote catalog, enter its URL under **− (Settings) → Catalog**. You can also copy a local `nxtor.json` or a preconfigured `settings.json` to the same folder. The build copies either JSON file to `dist/nxtor/` if you place it in the repository root before building. For HTTPS, nxtor uses the Switch's trusted certificates and accepts a custom bundle as `cacert.pem`.
 
 **Application Mode is recommended** because it gives nxtor more memory for the catalog, images, and downloads. With default Atmosphère settings, hold **R** while launching an installed game from the HOME Menu. Keep holding **R** until the Homebrew Menu opens, then select **nxtor**.
 

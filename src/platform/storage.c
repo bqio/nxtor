@@ -14,6 +14,12 @@ int storage_stat(const char *path, struct stat *result)
 #endif
 }
 
+int storage_is_file(const char *path)
+{
+    struct stat info;
+    return storage_stat(path, &info) == 0 && S_ISREG(info.st_mode);
+}
+
 int storage_mkdirs(const char *path)
 {
     char *copy = strdup(path);

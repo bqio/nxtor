@@ -72,10 +72,13 @@ bool RemoteCatalog::load_cache(Catalog &catalog, const std::atomic_bool &cancell
 {
     for (unsigned slot = 0; slot < 2 && !cancelled.load(std::memory_order_relaxed); ++slot)
     {
-        if (catalog.load(cache_path(slot), cancelled, true, version) == CatalogLoad::Ready)
+        const auto path = cache_path(slot);
+        if (catalog.load(path, cancelled, true, version) == CatalogLoad::Ready)
         {
             version = catalog.version;
             active_slot = slot;
+            struct stat info{};
+            updated_at = storage_stat(path.c_str(), &info) ? 0 : info.st_mtime;
         }
     }
     return version != 0;
@@ -103,7 +106,9 @@ CatalogLoad RemoteCatalog::refresh(Catalog &catalog, bool networking, const std:
     Download download{file, Catalog::max_file_size};
     auto *request = curl.get();
     curl_easy_setopt(request, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(request, CURLOPT_CAINFO, "sdmc:/switch/nxtor/cacert.pem");
+    constexpr char ca_file[] = "sdmc:/switch/nxtor/cacert.pem";
+    if (storage_is_file(ca_file))
+        curl_easy_setopt(request, CURLOPT_CAINFO, ca_file);
     curl_easy_setopt(request, CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
     curl_easy_setopt(request, CURLOPT_REDIR_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
     curl_easy_setopt(request, CURLOPT_DISALLOW_USERNAME_IN_URL, 1L);
@@ -149,5 +154,6 @@ CatalogLoad RemoteCatalog::refresh(Catalog &catalog, bool networking, const std:
 
     version = catalog.version;
     active_slot = slot;
+    updated_at = std::time(nullptr);
     return CatalogLoad::Ready;
 }

@@ -28,6 +28,19 @@ namespace
     constexpr char default_directory[] = "sdmc:/switch/nxtor/";
     constexpr long max_view_state_size = 2 * 1024 * 1024;
 
+    std::vector<std::string> local_catalog_paths(const std::string &directory)
+    {
+        std::vector<std::string> paths;
+        for (const auto &candidate : {directory, std::string(default_directory),
+                                      std::string("sdmc:/switch/"), std::string("sdmc:/")})
+        {
+            auto path = candidate + "nxtor.json";
+            if (std::find(paths.begin(), paths.end(), path) == paths.end())
+                paths.push_back(std::move(path));
+        }
+        return paths;
+    }
+
     class CatalogInput : public std::streambuf
     {
     public:
@@ -344,20 +357,20 @@ CatalogLoad Catalog::load(const std::string &path, const std::atomic_bool &cance
     return CatalogLoad::Ready;
 }
 
+bool Catalog::has_local_file(const std::string &directory)
+{
+    const auto paths = local_catalog_paths(directory);
+    return std::any_of(paths.begin(), paths.end(), [](const auto &path) { return storage_is_file(path.c_str()); });
+}
+
 CatalogSource Catalog::load_from_sd(const std::string &directory, const std::atomic_bool &cancelled)
 {
     CatalogSource failure{directory + "nxtor.json", CatalogLoad::Missing};
-    std::vector<std::string> checked;
-    for (const auto &candidate : {directory, std::string(default_directory),
-                                  std::string("sdmc:/switch/"), std::string("sdmc:/")})
+    for (const auto &path : local_catalog_paths(directory))
     {
         if (cancelled.load(std::memory_order_relaxed))
             return {failure.path, CatalogLoad::Cancelled};
-        if (std::find(checked.begin(), checked.end(), candidate) != checked.end())
-            continue;
-        checked.push_back(candidate);
-        CatalogSource result{candidate + "nxtor.json", CatalogLoad::Missing};
-        result.status = load(result.path, cancelled);
+        CatalogSource result{path, load(path, cancelled)};
         if (result.status != CatalogLoad::Missing && result.status != CatalogLoad::OpenError)
         {
             return result;

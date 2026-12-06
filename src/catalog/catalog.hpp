@@ -56,6 +56,7 @@ private:
 
 class Catalog {
 public:
+    static bool has_local_file(const std::string &directory);
     CatalogSource load_from_sd(const std::string &directory, const std::atomic_bool &cancelled);
     std::vector<size_t> search(const std::string &query) const;
     const std::vector<Game> &games() const { return entries; }

@@ -240,7 +240,9 @@ namespace
         ImageResponse response;
         curl_easy_reset(curl);
         curl_easy_setopt(curl, CURLOPT_URL, request.url.c_str());
-        curl_easy_setopt(curl, CURLOPT_CAINFO, "sdmc:/switch/nxtor/cacert.pem");
+        constexpr char ca_file[] = "sdmc:/switch/nxtor/cacert.pem";
+        if (storage_is_file(ca_file))
+            curl_easy_setopt(curl, CURLOPT_CAINFO, ca_file);
         curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
         curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
         curl_easy_setopt(curl, CURLOPT_DISALLOW_USERNAME_IN_URL, 1L);

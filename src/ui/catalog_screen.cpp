@@ -146,7 +146,8 @@ namespace ui
     {
     public:
         explicit CatalogActivity(App &app)
-            : app(app), remote(app.remote_catalog_settings.url), query(app.catalog_view.query) {}
+            : app(app), active_settings(source_settings()), remote(active_settings.url),
+              query(app.catalog_view.query) {}
 
         ~CatalogActivity() override
         {
@@ -161,18 +162,30 @@ namespace ui
             if (std::exchange(startup_sound_pending, false))
                 brls::Application::getAudioPlayer()->play(brls::SOUND_HONK);
             const auto now = monotonic_ms();
-            const auto &settings = app.remote_catalog_settings;
+            const auto &settings = source_settings();
+            if (!sync_catalog_source(settings))
+                return;
             if (load_worker && worker_done(load_worker))
             {
                 worker_join(load_worker);
                 load_worker = nullptr;
-                next_catalog_refresh = loaded_cache ? now : now + uint64_t{settings.refresh_seconds} * 1000;
+                last_catalog_check = loaded_cache ? 0 : now;
+                auto &update = app.catalog_update;
+                update.checking = false;
+                if (settings.enabled())
+                {
+                    update.version = remote.current_version();
+                    update.updated_at = remote.last_updated();
+                    if (!loaded_cache)
+                        record_catalog_check(loaded_source.status);
+                }
                 diagnostics_log("catalog: load_ms=%" PRIu64 " status=%d", now - load_started,
                                 static_cast<int>(loaded_source.status));
                 if (loaded_source.status == CatalogLoad::Ready)
                     pending_catalog = std::move(loaded_catalog);
                 loaded_catalog = Catalog{};
-                if (loaded_source.status == CatalogLoad::Ready || (!pending_catalog && source.status != CatalogLoad::Ready))
+                if (loaded_source.status == CatalogLoad::Ready
+                    || (!pending_catalog && (replacing_catalog || source.status != CatalogLoad::Ready)))
                     pending_source = std::move(loaded_source);
             }
             // Apply the result when changing catalog focus will not affect another screen.
@@ -186,21 +199,29 @@ namespace ui
                     app.catalog = std::move(*pending_catalog);
                     pending_catalog.reset();
                 }
+                else if (replacing_catalog)
+                    app.catalog = Catalog{};
+                replacing_catalog = false;
                 const auto page_started = monotonic_ms();
                 filter(true, true);
                 diagnostics_log("catalog: page_ms=%" PRIu64, monotonic_ms() - page_started);
                 startup_sound_pending = !was_ready && source.status == CatalogLoad::Ready;
             }
-            const bool due = settings.valid && !settings.url.empty() && now >= next_catalog_refresh;
-            if (load_worker || (!load_requested && !due))
+            const bool due = settings.enabled()
+                && (!last_catalog_check || now - last_catalog_check >= uint64_t{settings.refresh_seconds} * 1000);
+            if (load_worker || (!load_requested && !due && !app.catalog_refresh_requested))
                 return;
             load_requested = false;
+            app.catalog_refresh_requested = false;
             load_started = now;
             load_worker = worker_start(load_catalog, this);
+            app.catalog_update.checking = load_worker && settings.enabled();
             if (!load_worker)
             {
-                next_catalog_refresh = now + uint64_t{settings.refresh_seconds} * 1000;
-                if (!pending_catalog && source.status != CatalogLoad::Ready)
+                last_catalog_check = now;
+                if (settings.enabled())
+                    record_catalog_check(CatalogLoad::WorkerError);
+                if (!pending_catalog && (replacing_catalog || source.status != CatalogLoad::Ready))
                     pending_source = CatalogSource{{}, CatalogLoad::WorkerError};
             }
         }
@@ -354,11 +375,51 @@ namespace ui
         }
 
     private:
+        const RemoteCatalogSettings &source_settings() const
+        {
+            static const RemoteCatalogSettings local_settings;
+            return app.local_catalog_present ? local_settings : app.remote_catalog_settings;
+        }
+
+        bool sync_catalog_source(const RemoteCatalogSettings &settings)
+        {
+            if (settings.url == active_settings.url && settings.valid == active_settings.valid
+                && !load_cancelled.load(std::memory_order_relaxed))
+                return true;
+
+            // The worker owns the old source until it stops. Discard its result on a URL change.
+            if (load_worker && !worker_done(load_worker))
+            {
+                load_cancelled.store(true, std::memory_order_relaxed);
+                return false;
+            }
+            worker_join(load_worker);
+            load_worker = nullptr;
+            load_cancelled.store(false, std::memory_order_relaxed);
+            active_settings = settings;
+            remote = RemoteCatalog(settings.url);
+            checked_cache = false;
+            last_catalog_check = 0;
+            loaded_catalog = Catalog{};
+            pending_catalog.reset();
+            pending_source.reset();
+            app.catalog_update = CatalogUpdateStatus{};
+            load_requested = true;
+            replacing_catalog = true;
+            return true;
+        }
+
+        void record_catalog_check(CatalogLoad result)
+        {
+            app.catalog_update.checked_at = std::time(nullptr);
+            app.catalog_update.result = result;
+        }
+
         static void load_catalog(void *context)
         {
             auto &screen = *static_cast<CatalogActivity *>(context);
             auto &catalog = screen.loaded_catalog;
-            const auto &settings = screen.app.remote_catalog_settings;
+            const auto &settings = screen.active_settings;
             screen.loaded_cache = false;
             if (!settings.valid)
                 screen.loaded_source = {"settings.json", CatalogLoad::InvalidSettings};
@@ -416,6 +477,7 @@ namespace ui
         {
             if (source.status != CatalogLoad::Ready)
             {
+                app.local_catalog_present = Catalog::has_local_file(app.directory);
                 source.status = CatalogLoad::Loading;
                 load_requested = !load_worker;
                 refresh();
@@ -595,8 +657,8 @@ namespace ui
             switch (source.status)
             {
             case CatalogLoad::Missing:
-                heading->setText("nxtor.json was not found on the microSD card");
-                diagnostic->setText("Copy nxtor.json to /switch/nxtor/ and press X, or configure settings.json and relaunch.");
+                heading->setText("No catalog loaded");
+                diagnostic->setText("Enter a URL in Settings → Catalog, or copy nxtor.json to /switch/nxtor/ and press X.");
                 return;
             case CatalogLoad::OpenError:
                 heading->setText("Could not open the catalog");
@@ -611,7 +673,7 @@ namespace ui
                 heading->setText("The catalog exceeds 32 MiB");
                 break;
             case CatalogLoad::InvalidJson:
-                heading->setText(app.remote_catalog_settings.url.empty()
+                heading->setText(active_settings.url.empty()
                     ? "Expected a valid JSON catalog"
                     : "Expected a JSON catalog with a positive version and a games array");
                 break;
@@ -621,11 +683,11 @@ namespace ui
                 return;
             case CatalogLoad::InvalidSettings:
                 heading->setText("Invalid catalog settings");
-                diagnostic->setText("Set an HTTP or HTTPS catalog.url and a positive catalog.refresh_seconds in settings.json. Relaunch nxtor to apply changes.");
+                diagnostic->setText("Open Settings → Catalog to check the URL and refresh interval.");
                 return;
             case CatalogLoad::NetworkError:
                 heading->setText("Could not download the catalog");
-                diagnostic->setText("Check the network and catalog.url in settings.json. Press X to retry.");
+                diagnostic->setText("Check the network and the URL in Settings → Catalog. Press X to retry.");
                 return;
             case CatalogLoad::CacheError:
                 heading->setText("Could not save the catalog to the microSD card");
@@ -642,6 +704,7 @@ namespace ui
 
         static constexpr size_t columns = 3, grid_rows = 20, page_size = columns * grid_rows;
         App &app;
+        RemoteCatalogSettings active_settings;
         RemoteCatalog remote;
         CatalogSource source{{}, CatalogLoad::Loading};
         Catalog loaded_catalog;
@@ -651,8 +714,8 @@ namespace ui
         Worker *load_worker = nullptr;
         std::atomic_bool load_cancelled{false};
         uint64_t load_started = 0;
-        uint64_t next_catalog_refresh = 0;
-        bool load_requested = true;
+        uint64_t last_catalog_check = 0;
+        bool load_requested = true, replacing_catalog = false;
         bool checked_cache = false, loaded_cache = false;
         bool startup_sound_pending = false;
         brls::Label *storage = nullptr;

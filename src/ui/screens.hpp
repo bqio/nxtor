@@ -6,6 +6,7 @@
 #include "catalog/remote_catalog.hpp"
 
 #include <functional>
+#include <optional>
 #include <utility>
 
 extern "C"
@@ -18,26 +19,48 @@ namespace ui
     class DownloadsActivity;
     class RemoveDownloadActivity;
     class LanTestActivity;
+    class CatalogOptionsActivity;
+
+    struct CatalogUpdateStatus
+    {
+        uint64_t version = 0;
+        std::time_t updated_at = 0;
+        std::time_t checked_at = 0;
+        std::optional<CatalogLoad> result;
+        bool checking = false;
+
+        bool operator==(const CatalogUpdateStatus &other) const
+        {
+            return version == other.version && updated_at == other.updated_at && checked_at == other.checked_at
+                   && result == other.result && checking == other.checking;
+        }
+    };
 
     struct App
     {
         App(std::string directory, bool networking)
             : directory(std::move(directory)), networking(networking),
+              local_catalog_present(Catalog::has_local_file(this->directory)),
               queue(networking, "sdmc:/switch/nxtor"), artwork(networking) {}
 
         const std::string directory;
         const bool networking;
+        bool local_catalog_present;
         Catalog catalog;
         RemoteCatalogSettings remote_catalog_settings;
+        CatalogUpdateStatus catalog_update;
+        bool catalog_refresh_requested = false;
         DownloadQueue queue;
         ArtworkLoader artwork;
         SwitchOptions settings = switch_default_options();
         CatalogViewState catalog_view;
+        CatalogOptionsActivity *catalog_options = nullptr;
         DownloadsActivity *downloads = nullptr;
         RemoveDownloadActivity *removal = nullptr;
         LanTestActivity *lan_test = nullptr;
         void load_settings();
-        bool save_settings();
+        bool save_settings(const RemoteCatalogSettings *remote = nullptr);
+        const char *set_remote_catalog(std::string url, uint32_t refresh_seconds);
         void settings_changed();
         bool settings_dirty = false;
 
@@ -52,6 +75,7 @@ namespace ui
     void refresh_catalog(CatalogActivity &catalog);
     void open_game(App &app, const Game &game, std::function<void()> refresh_favorites);
     void open_options(App &app, std::function<void()> on_return);
+    void refresh_catalog_options(App &app);
     void open_about();
     void open_downloads(App &app);
     void refresh_downloads(App &app);

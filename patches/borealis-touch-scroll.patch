@@ -1,0 +1,33 @@
+--- a/scrolling_frame.hpp
++++ b/scrolling_frame.hpp
+@@ -18,6 +18,8 @@
+ 
+ #include <borealis/core/animation.hpp>
+ #include <borealis/core/box.hpp>
++
++#include <algorithm>
+ 
+ namespace brls
+ {
+@@ -66,6 +68,21 @@
+      */
+     void setScrollingBehavior(ScrollingBehavior behavior);
+ 
++    // Move the viewport by a touch delta in logical pixels.
++    void scrollBy(float pixels)
++    {
++        const float contentHeight = this->getContentHeight();
++        const float maxOffset = contentHeight - this->getScrollingAreaHeight();
++        if (contentHeight <= 0.0f || maxOffset <= 0.0f)
++            return;
++
++        const float offset = std::clamp(static_cast<float>(this->scrollY) * contentHeight + pixels, 0.0f, maxOffset);
++        this->scrollY.stop();
++        this->updateScrollingOnNextFrame = false;
++        this->scrollY = offset / contentHeight;
++        this->scrollAnimationTick();
++    }
++
+     static View* create();
+ 
+   private:

@@ -1,0 +1,11 @@
+--- a/audio.hpp
++++ b/audio.hpp
+@@ -30,6 +30,8 @@
+     SOUND_CLICK_ERROR, // played when the user clicks a disabled button / a view focused with no click action
+     SOUND_HONK, // honk
+     SOUND_CLICK_SIDEBAR, // played when a sidebar item is clicked
++
++    SOUND_BACK, // played when returning or cancelling
+ 
+     _SOUND_MAX, // not an actual sound, just used to count of many sounds there are
+ };

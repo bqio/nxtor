@@ -1,0 +1,30 @@
+--- a/view.cpp
++++ b/view.cpp
+@@ -25,6 +25,7 @@
+ #include <borealis/core/input.hpp>
+ #include <borealis/core/util.hpp>
+ #include <borealis/core/view.hpp>
++#include <borealis/views/scrolling_frame.hpp>
+ 
+ using namespace brls::literals;
+ 
+@@ -426,7 +427,18 @@
+ void View::drawHighlight(NVGcontext* vg, Theme theme, float alpha, Style style, bool background)
+ {
+     nvgSave(vg);
+-    nvgResetScissor(vg);
++    // Keep the viewport clip when a focused child scrolls partly offscreen.
++    bool insideScrollingFrame = false;
++    for (auto* ancestor = this->getParent(); ancestor; ancestor = ancestor->getParent())
++    {
++        if (dynamic_cast<ScrollingFrame*>(ancestor))
++        {
++            insideScrollingFrame = true;
++            break;
++        }
++    }
++    if (!insideScrollingFrame)
++        nvgResetScissor(vg);
+ 
+     float padding      = this->highlightPadding;
+     float cornerRadius = this->highlightCornerRadius;

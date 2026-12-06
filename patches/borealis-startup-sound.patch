@@ -1,0 +1,29 @@
+--- a/switch_audio.cpp
++++ b/switch_audio.cpp
+@@ -35,6 +35,7 @@
+     "SeKeyError", // SOUND_CLICK_ERROR
+     "SeUnlockKeyZR", // SOUND_HONK
+     "SeNaviDecide", // SOUND_CLICK_SIDEBAR
++    "SeFooterDecideBack", // SOUND_BACK
+ };
+ 
+ SwitchAudioPlayer::SwitchAudioPlayer()
+@@ -96,6 +97,18 @@
+ 
+     if (this->sounds[sound] != PLSR_PLAYER_INVALID_SOUND)
+         return true;
++
++    if (sound == SOUND_HONK)
++    {
++        PLSR_BFWAV wave{};
++        if (PLSR_RC_SUCCEEDED(plsrBFWAVOpen("romfs:/audio/startup.bfwav", &wave)))
++        {
++            const PLSR_RC rc = plsrPlayerLoadWave(&wave, &this->sounds[sound]);
++            plsrBFWAVClose(&wave);
++            if (PLSR_RC_SUCCEEDED(rc))
++                return true;
++        }
++    }
+ 
+     std::string soundName = SOUNDS_MAP[sound];
+ 

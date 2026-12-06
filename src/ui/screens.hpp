@@ -1,0 +1,60 @@
+#pragma once
+
+#include "artwork.hpp"
+#include "bittorrent/download_queue.hpp"
+#include "catalog/catalog.hpp"
+
+#include <functional>
+#include <utility>
+
+extern "C"
+{
+#include "settings.h"
+}
+
+namespace ui
+{
+    class DownloadsActivity;
+    class RemoveDownloadActivity;
+    class LanTestActivity;
+
+    struct App
+    {
+        App(std::string directory, bool networking)
+            : directory(std::move(directory)), queue(networking, "sdmc:/switch/nxtor"), artwork(networking) {}
+
+        const std::string directory;
+        Catalog catalog;
+        DownloadQueue queue;
+        ArtworkLoader artwork;
+        SwitchOptions settings = switch_default_options();
+        CatalogViewState catalog_view;
+        DownloadsActivity *downloads = nullptr;
+        RemoveDownloadActivity *removal = nullptr;
+        LanTestActivity *lan_test = nullptr;
+        void load_settings();
+        bool save_settings();
+        void settings_changed();
+        bool settings_dirty = false;
+
+        bool reset_requested = false;
+    };
+
+    class CatalogActivity;
+
+    CatalogActivity *open_catalog(App &app);
+    bool is_catalog_tile(brls::View *view);
+    void catalog_queue_changed(CatalogActivity &catalog);
+    void refresh_catalog(CatalogActivity &catalog);
+    void open_game(App &app, const Game &game, std::function<void()> refresh_favorites);
+    void open_options(App &app, std::function<void()> on_return);
+    void open_about();
+    void open_downloads(App &app);
+    void refresh_downloads(App &app);
+    void refresh_download_removal(App &app);
+    void refresh_lan_test(App &app);
+    const char *state_name(DownloadQueue::Status status);
+
+    const char *catalog_filter_name(CatalogOptions::Filter filter);
+    CatalogOptions::Filter next_catalog_filter(CatalogOptions::Filter filter);
+} // namespace ui

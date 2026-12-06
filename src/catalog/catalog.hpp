@@ -1,0 +1,67 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <set>
+#include <string>
+#include <vector>
+
+struct Game {
+    std::string title, search_title, magnet, poster, description;
+    std::string favorite_id;
+    std::vector<std::string> screenshots;
+    uint64_t size = 0;
+    int64_t published = 0;
+};
+
+enum class CatalogLoad {
+    Ready, Missing, OpenError, ReadError, Empty, TooLarge, InvalidJson, Loading, WorkerError, Cancelled
+};
+
+struct CatalogSource {
+    std::string path;
+    CatalogLoad status;
+};
+
+struct CatalogOptions {
+    enum class Sort { Catalog, Title, Date, Size };
+    enum class Filter { All, Downloaded, Favorites };
+    Sort sort = Sort::Date;
+    bool descending = true;
+    Filter filter = Filter::All;
+
+    bool operator==(const CatalogOptions &other) const
+    {
+        return sort == other.sort && descending == other.descending
+               && filter == other.filter;
+    }
+};
+
+struct CatalogViewState {
+    CatalogOptions options;
+    std::string query;
+    size_t page = 0;
+    std::set<std::string> favorites;
+
+    void load();
+    bool save();
+    void settings_migrated() { save_legacy_settings = false; }
+    bool set_favorite(const Game &game, bool favorite);
+
+private:
+    bool save_legacy_settings = true;
+    uint64_t revision = 0;
+};
+
+class Catalog {
+public:
+    CatalogSource load_from_sd(const std::string &directory, const std::atomic_bool &cancelled);
+    std::vector<size_t> search(const std::string &query) const;
+    const std::vector<Game> &games() const { return entries; }
+
+private:
+    CatalogLoad load(const std::string &path, const std::atomic_bool &cancelled);
+    std::vector<Game> entries;
+};
+
+std::string application_directory(const char *executable);

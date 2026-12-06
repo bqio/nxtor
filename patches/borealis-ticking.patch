@@ -1,0 +1,33 @@
+--- a/time.cpp
++++ b/time.cpp
+@@ -15,6 +15,7 @@
+ */
+ 
+ #include <borealis/core/time.hpp>
++#include <algorithm>
+ 
+ namespace brls
+ {
+@@ -36,6 +37,9 @@
+ 
+     for (Ticking* ticking : tickings)
+     {
++        // A previous callback may have destroyed another ticking in this snapshot.
++        if (std::find(runningTickings.begin(), runningTickings.end(), ticking) == runningTickings.end())
++            continue;
+         bool run = ticking->onUpdate(delta);
+ 
+         ticking->tickCallback();
+@@ -78,9 +82,10 @@
+ 
+     this->running = false;
+ 
+-    this->endCallback(finished);
+-
++    // A view can destroy this ticking when its fade-out callback closes an activity.
++    auto callback = this->endCallback;
+     this->onStop();
++    callback(finished);
+ }
+ 
+ void Ticking::setEndCallback(TickingEndCallback endCallback)

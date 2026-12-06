@@ -116,5 +116,6 @@ nxtor writes its log to `/switch/nxtor/nxtor.log` on the microSD card. When the 
 
 ## Credits
 
+- Thanks to the Borealis contributors for the UI framework, licensed under Apache 2.0. [Borealis](https://github.com/natinusala/borealis)
 - The startup sound is by marlonnnnnn and is licensed under CC0. [Computer Chimes - Program Start](https://freesound.org/people/marlonnnnnn/sounds/351878/)
 - OpenAI's GPT-6.2 Sol assisted with the development of nxtor.

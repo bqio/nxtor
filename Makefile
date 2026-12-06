@@ -6,7 +6,7 @@ endif
 
 APP_TITLE := nxtor
 APP_AUTHOR := bqio
-APP_VERSION := 0.1.0
+APP_VERSION := 1.0.0
 include $(DEVKITPRO)/libnx/switch_rules
 
 OUTPUT := build/nxtor
@@ -32,9 +32,12 @@ OBJECTS := $(APP_OBJECTS) $(GUI_OBJECTS)
 
 NXTOR_JSON := $(if $(wildcard nxtor.json),$(DIST)/nxtor.json)
 
-.PHONY: all dist
+.PHONY: all dist print-version
 all: dist
 dist: $(DIST_TARGET).nro $(NXTOR_JSON)
+
+print-version:
+	@printf '%s\n' '$(APP_VERSION)'
 
 $(DIST):
 	mkdir -p "$@"

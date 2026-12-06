@@ -1,0 +1,40 @@
+name: Build nxtor
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64
+
+    steps:
+      - name: Check out nxtor
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: dkp-pacman -Syu --needed --noconfirm switch-curl switch-glfw switch-glm deko3d uam
+
+      - name: Check out Borealis
+        run: |
+          git clone https://github.com/natinusala/borealis.git build/borealis
+          git -C build/borealis checkout --detach 20e2d33b6c4ffce139ce304c503c04f5b94da920
+
+      - name: Build nxtor
+        id: build
+        run: |
+          make -j"$(nproc)"
+          version=$(make --no-print-directory print-version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the Switch binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: nxtor-${{ steps.build.outputs.version }}
+          path: dist/nxtor/nxtor.nro
+          if-no-files-found: error

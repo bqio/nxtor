@@ -12,6 +12,9 @@ typedef struct {
     int pex;
     int webseed;
     unsigned idle_seconds;
+    DownloadTimings *timings;
+    DownloadVariant variant;
+    uint64_t pause_after_verified;
 } SwarmOptions;
 
 int swarm_download(DownloadOutput *output, const TorrentInfo *info,

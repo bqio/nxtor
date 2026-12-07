@@ -63,6 +63,7 @@ struct Peer {
     int pex_enabled;
     int remote_pex_id;
     uint32_t request_window;
+    uint32_t prefetched_index, prefetched_blocks;
     uint64_t next_pex_check;
     uint64_t session_started;
     int64_t unchoke_ms;
@@ -707,6 +708,31 @@ static uint32_t block_length(uint32_t piece_len, uint32_t offset)
     return piece_len - offset < BLOCK_SIZE ? piece_len - offset : BLOCK_SIZE;
 }
 
+int peer_prefetch_piece(Peer *peer, uint32_t index, uint32_t len)
+{
+    enum { PREFETCH_LIMIT = 4 };
+    if (peer->prefetched_blocks || peer->choked || !peer_has_piece(peer, index)
+        || len == 0 || len > MAX_PIECE_SIZE)
+        return 0;
+    uint32_t count = (len + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    if (count > peer->request_window)
+        count = peer->request_window;
+    if (count > PREFETCH_LIMIT)
+        count = PREFETCH_LIMIT;
+    unsigned char requests[PREFETCH_LIMIT * REQUEST_SIZE];
+    for (uint32_t block = 0; block < count; ++block) {
+        const uint32_t offset = block * BLOCK_SIZE;
+        encode_request(requests + block * REQUEST_SIZE, index, offset, block_length(len, offset));
+    }
+    trace_frame(peer, 'T', REQUEST, count);
+    if (!send_all(peer->socket, requests, (int)(count * REQUEST_SIZE)))
+        return 0;
+    peer->requested_blocks += count;
+    peer->prefetched_index = index;
+    peer->prefetched_blocks = count;
+    return 1;
+}
+
 PeerPieceResult peer_read_piece(Peer *peer, uint32_t index, unsigned char *data,
                                 uint32_t len, int wait_for_have, const char **error)
 {
@@ -718,6 +744,15 @@ PeerPieceResult peer_read_piece(Peer *peer, uint32_t index, unsigned char *data,
     unsigned char blocks[MAX_PIECE_SIZE / BLOCK_SIZE] = {0};
     uint32_t block_count = (len + BLOCK_SIZE - 1) / BLOCK_SIZE;
     uint32_t next_block = 0, pending = 0, remaining = block_count;
+    if (peer->prefetched_blocks) {
+        if (peer->prefetched_index != index || peer->prefetched_blocks > block_count) {
+            *error = "invalid prefetched piece";
+            return PEER_PIECE_ERROR;
+        }
+        next_block = pending = peer->prefetched_blocks;
+        memset(blocks, BLOCK_REQUESTED | BLOCK_PENDING, pending);
+        peer->prefetched_blocks = 0;
+    }
     uint64_t deadline = monotonic_ms() + (wait_for_have ? 45000 : 30000);
 
     while (remaining > 0) {

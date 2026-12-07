@@ -1,6 +1,7 @@
 #include "screens.hpp"
 #include "widgets.hpp"
 #include "diagnostics/diagnostics.hpp"
+#include "platform/benchmark.hpp"
 #include "platform/reset.hpp"
 
 #include <borealis/platforms/switch/switch_font.hpp>
@@ -11,6 +12,7 @@
 #include <cinttypes>
 #include <cstdlib>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 extern "C"
@@ -197,6 +199,12 @@ int main(int argc, char **argv)
 {
     const auto startup_started = monotonic_ms();
     diagnostics_init();
+    if (argc >= 3 && std::string_view(argv[1]) == "--benchmark")
+    {
+        const int result = R_SUCCEEDED(network_result) ? run_benchmark(argv[2]) : EXIT_FAILURE;
+        diagnostics_shutdown();
+        return result;
+    }
     u64 total_memory = 0;
     svcGetInfo(&total_memory, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
     diagnostics_log("session start: applet_type=%d memory_limit_mib=%llu romfs=0x%08x socket=0x%08x",

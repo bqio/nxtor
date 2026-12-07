@@ -29,6 +29,9 @@ typedef struct {
     TrackerPeers *peers;
     const unsigned char *peer_id;
     DownloadProgress *progress;
+    DownloadTimings *timings;
+    DownloadVariant variant;
+    uint64_t pause_after_verified;
     unsigned char *pieces;
     size_t pending;
     size_t completed;
@@ -203,6 +206,7 @@ static void tracker_worker(void *context)
 typedef struct {
     Swarm *swarm;
     uint64_t bytes;
+    uint64_t last_read_ms, pieces, read_ms, gap_ms, hash_ms, prefetched_pieces;
 } PeerTransfer;
 
 static void receive_block(void *context, size_t bytes)
@@ -324,13 +328,41 @@ static void write_pending_pieces(void *context)
 }
 
 static int transfer_piece(Swarm *swarm, Peer *peer, const PeerAddress *address,
-                          size_t piece, unsigned char **data, const char **reason)
+                          size_t piece, unsigned char **data, PeerTransfer *transfer,
+                          int prefetched, size_t *next_piece, const char **reason)
 {
     uint32_t len = (uint32_t)torrent_piece_length(swarm->info, piece);
     const char *error = NULL;
+    const uint64_t started_read = swarm->timings ? monotonic_ms() : 0;
+    if (swarm->timings && !prefetched && transfer->last_read_ms)
+        transfer->gap_ms += started_read - transfer->last_read_ms;
     PeerPieceResult result = peer_read_piece(peer, (uint32_t)piece, *data, len, 0, &error);
+    if (swarm->timings) {
+        transfer->last_read_ms = monotonic_ms();
+        transfer->read_ms += transfer->last_read_ms - started_read;
+    }
+
+    // The current piece has no outstanding blocks. Let the next responses queue in the socket
+    // while this piece is hashed and handed to the writer.
+    if (result == PEER_PIECE_RECEIVED && swarm->variant == DOWNLOAD_PREFETCH
+        && reserve_piece(swarm, peer, next_piece) > 0) {
+        const uint64_t request_started = swarm->timings ? monotonic_ms() : 0;
+        const uint32_t next_len = (uint32_t)torrent_piece_length(swarm->info, *next_piece);
+        if (peer_prefetch_piece(peer, (uint32_t)*next_piece, next_len)) {
+            ++transfer->prefetched_pieces;
+            if (swarm->timings)
+                transfer->gap_ms += request_started - transfer->last_read_ms;
+        } else {
+            *reason = "Could not prefetch the next piece";
+        }
+    }
+    const uint64_t started_hash = swarm->timings ? monotonic_ms() : 0;
     int verified = result == PEER_PIECE_RECEIVED
                    && torrent_verify_piece(swarm->info, piece, *data, len);
+    if (swarm->timings && result == PEER_PIECE_RECEIVED) {
+        transfer->hash_ms += monotonic_ms() - started_hash;
+        transfer->pieces += verified;
+    }
     if (!verified && result != PEER_PIECE_UNAVAILABLE && !interrupted()) {
         progress_log(swarm->progress, 1, "Piece %zu (%s, port %s): %s\n",
                      piece, address->host, address->port,
@@ -375,7 +407,17 @@ static int transfer_piece(Swarm *swarm, Peer *peer, const PeerAddress *address,
         if (!swarm->write_pending) {
             swarm->write_piece = piece;
             const int single_peer = swarm->connected == 1;
-            swarm->batch_deadline = monotonic_ms() + (single_peer ? 0 : WRITE_BATCH_DELAY_MS);
+            const int eager = swarm->variant == DOWNLOAD_EAGER_WRITE
+                || (swarm->variant == DOWNLOAD_DEFAULT && single_peer);
+            swarm->batch_deadline = monotonic_ms() + (eager ? 0 : WRITE_BATCH_DELAY_MS);
+            if (swarm->timings) {
+                WriteBatchCounts *counts = single_peer ? &swarm->timings->single_peer_batches
+                    : &swarm->timings->multi_peer_batches;
+                if (eager)
+                    ++counts->eager;
+                else
+                    ++counts->delayed;
+            }
         }
         memcpy(swarm->write_buffer + swarm->batch_bytes, *data, len);
         swarm->batch_bytes += len;
@@ -391,6 +433,12 @@ static int transfer_piece(Swarm *swarm, Peer *peer, const PeerAddress *address,
         swarm->write_pending = 1;
         condvarWakeAll(&swarm->work_available);
     }
+    // The writer cannot drain the staging buffer until this thread releases the lock.
+    if (success && swarm->pause_after_verified && swarm->timings
+        && swarm->downloaded >= swarm->pause_after_verified && !interrupted()) {
+        swarm->timings->pause_queued_bytes = swarm->batch_capacity ? swarm->batch_bytes : len;
+        switch_cancel();
+    }
     mutexUnlock(&swarm->lock);
     return success;
 }
@@ -402,19 +450,33 @@ static int serve_peer(Swarm *swarm, Peer *peer, const PeerAddress *address,
     uint64_t idle_since = monotonic_ms();
     peer_set_progress(peer, receive_block, transfer);
     peer_set_exchange(peer, add_pex_address, exchange_snapshot, swarm);
+    size_t next_piece = SIZE_MAX;
     for (;;) {
         size_t piece;
-        int reserved = reserve_piece(swarm, peer, &piece);
+        const int prefetched = next_piece != SIZE_MAX;
+        int reserved;
+        if (prefetched) {
+            mutexLock(&swarm->lock);
+            reserved = stopped(swarm) ? -1 : 1;
+            mutexUnlock(&swarm->lock);
+            piece = next_piece;
+            if (reserved > 0)
+                next_piece = SIZE_MAX;
+        } else {
+            reserved = reserve_piece(swarm, peer, &piece);
+        }
         if (reserved < 0) {
             break;
         }
         if (reserved > 0) {
-            if (!transfer_piece(swarm, peer, address, piece, data, reason)) {
+            if (!transfer_piece(swarm, peer, address, piece, data, transfer, prefetched, &next_piece, reason)) {
                 if (!*reason)
                     *reason = "output write failed";
                 break;
             }
             productive = 1;
+            if (*reason)
+                break;
             idle_since = monotonic_ms();
         } else {
             unsigned idle_limit = peer_unchoked(peer) ? 5000 : 35000;
@@ -432,6 +494,11 @@ static int serve_peer(Swarm *swarm, Peer *peer, const PeerAddress *address,
                 break;
             }
         }
+    }
+    if (next_piece != SIZE_MAX) {
+        mutexLock(&swarm->lock);
+        return_pieces(swarm, next_piece, 1);
+        mutexUnlock(&swarm->lock);
     }
     if (!*reason)
         *reason = interrupted() ? "interrupted" : "swarm stopped";
@@ -523,6 +590,14 @@ static void download_worker(void *arg)
 
         peer_dialer_release(swarm->dialer, candidate, productive);
         mutexLock(&swarm->lock);
+        if (swarm->timings) {
+            swarm->timings->pieces += transfer.pieces;
+            swarm->timings->read_ms += transfer.read_ms;
+            swarm->timings->gap_ms += transfer.gap_ms;
+            swarm->timings->hash_ms += transfer.hash_ms;
+            swarm->timings->prefetched_pieces += transfer.prefetched_pieces;
+            swarm->timings->data_peers += transfer.bytes != 0;
+        }
         --swarm->connected;
         condvarWakeAll(&swarm->work_available);
         mutexUnlock(&swarm->lock);
@@ -564,6 +639,9 @@ static int download_swarm(DownloadOutput *output, const TorrentInfo *info,
         .output = output,
         .info = info,
         .progress = progress,
+        .timings = options.timings,
+        .variant = options.variant,
+        .pause_after_verified = options.pause_after_verified,
         .pieces = calloc(info->piece_count, 1),
         .pending = missing_pieces,
         .completed = resumed_pieces,
@@ -658,6 +736,12 @@ static int download_swarm(DownloadOutput *output, const TorrentInfo *info,
     free(swarm.batch_spare);
     worker_join(discoverer);
     worker_join(refresher);
+    if (swarm.timings) {
+        swarm.timings->write_ms += swarm.write_ms;
+        swarm.timings->write_wait_ms += swarm.write_wait_ms;
+        if (swarm.peak_connected > swarm.timings->peak_peers)
+            swarm.timings->peak_peers = swarm.peak_connected;
+    }
 
     int complete = swarm.completed == info->piece_count;
     const int probe = swarm.switching_to_webseed && !complete

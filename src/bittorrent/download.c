@@ -119,7 +119,7 @@ static int transfer(const TorrentInfo *info, MagnetDownload *magnet, const char 
         progress_log(progress, 0, "Private torrents require automatic tracker discovery.");
         return 0;
     }
-    if (direct || info->private_torrent) {
+    if (direct || info->private_torrent || settings.listen_only) {
         options.dht = options.pex = options.webseed = 0;
     }
     if (direct) {
@@ -138,7 +138,7 @@ static int transfer(const TorrentInfo *info, MagnetDownload *magnet, const char 
     DownloadOutput *output = settings.managed_output && managed == NULL ? NULL
         : output_open(info, settings.exact_output ? destination : NULL,
                       settings.exact_output ? NULL : managed ? managed : destination,
-                      !settings.allow_large_files, progress);
+                      !settings.allow_large_files, progress, options.timings);
     free(managed);
     if (output == NULL) {
         if (!interrupted()) {
@@ -149,6 +149,8 @@ static int transfer(const TorrentInfo *info, MagnetDownload *magnet, const char 
 
     size_t verified = output_verified_pieces(output);
     uint64_t resumed = output_verified_bytes(output);
+    if (options.timings)
+        options.timings->resumed_bytes = resumed;
     uint64_t downloaded = resumed;
     int complete = verified == info->piece_count;
     if (!complete && !interrupted() && !output_check_space(output, progress)) {
@@ -162,16 +164,20 @@ static int transfer(const TorrentInfo *info, MagnetDownload *magnet, const char 
     uint16_t port = 0;
     int listener = -1;
     if (!complete && !interrupted()) {
-        if (!direct)
+        if (!direct) {
             listener = peer_listen(&port);
+            if (settings.listen_only && listener >= 0)
+                progress_listening(port);
+        }
         if (direct) {
             peers->addresses[0] = settings.peer;
             peers->count = 1;
-        } else if (magnet == NULL || magnet->bootstrap == NULL || info->private_torrent) {
+        } else if (!settings.listen_only && (magnet == NULL || magnet->bootstrap == NULL || info->private_torrent)) {
             progress_phase(progress, "Finding peers");
             tracker_discover(info, peer_id, peers, (TrackerTransfer){.left = info->total_size - resumed, .port = port});
         }
         if (!interrupted() && (peers->count || peers->trackers || options.dht
+                               || (settings.listen_only && listener >= 0)
                                || (options.webseed && webseed_available(info)))) {
             progress_discovered(progress, peers->count);
             progress_phase(progress, "Downloading");

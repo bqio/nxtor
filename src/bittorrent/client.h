@@ -12,6 +12,7 @@ typedef struct {
     uint64_t received, verified, size;
     size_t active, peers;
     size_t checked_pieces, check_total;
+    uint16_t listen_port;
 } SwitchStatus;
 
 void switch_progress_init(void);
@@ -23,6 +24,7 @@ typedef struct {
     int exact_output;
     int managed_output;
     int allow_large_files;
+    int listen_only;
 } SwitchOptions;
 
 int switch_download(const char *input, const char *destination, SwitchOptions options);

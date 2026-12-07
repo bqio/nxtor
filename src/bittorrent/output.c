@@ -27,6 +27,7 @@ typedef struct {
 } OutputFile;
 
 struct DownloadOutput {
+    DownloadTimings *timings;
     const TorrentInfo *info;
     char *path;
     char *partial;
@@ -677,6 +678,8 @@ static int start_resume(DownloadOutput *output, int split_large_files, DownloadP
             return 0;
         }
         if (!output->new_resume && restore_checkpoint(output, resume_info.st_size)) {
+            if (output->timings)
+                output->timings->checkpoint_restored = 1;
             progress_phase(progress, "Restoring saved progress");
 #ifdef __SWITCH__
             diagnostics_log("output: restored clean checkpoint pieces=%zu", output->verified_pieces);
@@ -702,13 +705,14 @@ static int start_resume(DownloadOutput *output, int split_large_files, DownloadP
 }
 
 DownloadOutput *output_open(const TorrentInfo *info, const char *path, const char *directory,
-                            int split_large_files, DownloadProgress *progress)
+                            int split_large_files, DownloadProgress *progress, DownloadTimings *timings)
 {
     DownloadOutput *output = calloc(1, sizeof *output);
     if (output == NULL) {
         return NULL;
     }
     output->info = info;
+    output->timings = timings;
     output->stream = output->resume = -1;
     output->bitmap_size = info->piece_count / 8 + (info->piece_count % 8 != 0);
     output->bitmap = calloc(output->bitmap_size == 0 ? 1 : output->bitmap_size, 1);
@@ -799,6 +803,11 @@ int output_finish(DownloadOutput *output, int commit, int clean_pause)
 {
     int flushed = close_stream(output);
 #ifdef __SWITCH__
+    if (output->timings) {
+        output->timings->sd_write_ms += output->data_write_ms;
+        output->timings->fsync_ms += output->data_flush_ms;
+        output->timings->fsync_calls += output->data_flush_calls;
+    }
     if (output->data_write_calls != 0) {
         diagnostics_log("output: microSD data bytes=%" PRIu64 " write_calls=%" PRIu64
                         " write_ms=%" PRIu64 " fsync_calls=%" PRIu64 " fsync_ms=%" PRIu64,

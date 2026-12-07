@@ -34,6 +34,7 @@ void peer_format_trace(const Peer *peer, char *text, size_t size);
 int peer_unchoked(const Peer *peer);
 int peer_has_piece(const Peer *peer, size_t index);
 const char *peer_poll(Peer *peer, unsigned wait_ms);
+int peer_prefetch_piece(Peer *peer, uint32_t index, uint32_t len);
 PeerPieceResult peer_read_piece(Peer *peer, uint32_t index, unsigned char *data,
                                 uint32_t len, int wait_for_have, const char **error);
 void peer_close(Peer *peer);

@@ -59,7 +59,10 @@ static int parse_peer(const char *text, PeerAddress *peer)
 
 SwitchOptions switch_default_options(void)
 {
-    return (SwitchOptions){.swarm = {DEFAULT_DOWNLOAD_PEERS, 1, 1, 1, DEFAULT_IDLE_SECONDS}};
+    return (SwitchOptions){.swarm = {
+        .peer_limit = DEFAULT_DOWNLOAD_PEERS, .dht = 1, .pex = 1, .webseed = 1,
+        .idle_seconds = DEFAULT_IDLE_SECONDS
+    }};
 }
 
 int switch_parse_settings(char *text, SwitchOptions *result)

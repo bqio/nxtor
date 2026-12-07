@@ -5,9 +5,31 @@
 
 typedef struct DownloadProgress DownloadProgress;
 
+typedef enum {
+    DOWNLOAD_DEFAULT,
+    DOWNLOAD_PREFETCH,
+    DOWNLOAD_EAGER_WRITE,
+    DOWNLOAD_DELAYED_WRITE
+} DownloadVariant;
+
+typedef struct {
+    size_t eager, delayed;
+} WriteBatchCounts;
+
+typedef struct {
+    uint64_t pieces, read_ms, gap_ms, hash_ms;
+    uint64_t write_ms, write_wait_ms, sd_write_ms, fsync_ms, fsync_calls;
+    uint64_t prefetched_pieces;
+    uint64_t resumed_bytes, pause_queued_bytes;
+    size_t peak_peers, data_peers;
+    WriteBatchCounts single_peer_batches, multi_peer_batches;
+    int checkpoint_restored;
+} DownloadTimings;
+
 DownloadProgress *progress_start(uint64_t size, size_t pieces, const char *phase);
 void progress_target(DownloadProgress *progress, uint64_t size, size_t pieces);
 void progress_phase(DownloadProgress *progress, const char *phase);
+void progress_listening(uint16_t port);
 void progress_discovered(DownloadProgress *progress, size_t peers);
 void progress_add_peers(DownloadProgress *progress, size_t peers);
 void progress_connection(DownloadProgress *progress, int delta);

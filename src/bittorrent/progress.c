@@ -17,7 +17,12 @@ static Mutex lock;
 static SwitchStatus status;
 static atomic_uint_fast64_t received;
 
-void switch_progress_init(void) { mutexInit(&lock); }
+void switch_progress_init(void)
+{
+    mutexInit(&lock);
+    status = (SwitchStatus){0};
+    atomic_store_explicit(&received, 0, memory_order_relaxed);
+}
 
 SwitchStatus switch_status(void)
 {
@@ -55,6 +60,13 @@ void progress_phase(DownloadProgress *progress, const char *phase)
     mutexLock(&lock);
     snprintf(status.phase, sizeof status.phase, "%s", phase);
     status.checked_pieces = status.check_total = 0;
+    mutexUnlock(&lock);
+}
+
+void progress_listening(uint16_t port)
+{
+    mutexLock(&lock);
+    status.listen_port = port;
     mutexUnlock(&lock);
 }
 

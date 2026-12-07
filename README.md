@@ -110,6 +110,23 @@ After confirmation, **− (Settings) → Maintenance → Reset to default** stop
 
 `nxtor.json` contains an array of objects. An entry uses `title`, `magnetURI`, `poster`, `size` in bytes, `published_date` in Unix seconds, and a `screenshots` array. If an entry includes a `description` string, nxtor displays it in the game's details. nxtor loads covers and screenshots from HTTP(S) URLs as you browse.
 
+## Performance benchmark
+
+The benchmark runs a 256 MiB LAN transfer, a sequential microSD write with a final flush, and three 256 MiB BitTorrent transfers from the same synthetic local seed. Delayed writes serve as the reference before and after the experimental run. By default, the PC selects the experiment using the first run's time between pieces and time waiting for the writer. Each transfer reports its verified data rate, first block, first verified piece, 95% verified, and completion. The test removes its scratch files on a normal exit.
+
+Open the Homebrew Menu in Application Mode and press **Y** to start Netloader. Replace `SWITCH_IP` and `PC_IP` with the console and computer's LAN addresses, then run these commands from the repository root.
+
+```bash
+nxlink -a SWITCH_IP -p nxtor-benchmark.nro --args "--benchmark PC_IP" dist/nxtor/nxtor.nro
+python tools/run_benchmark.py PC_IP SWITCH_IP
+```
+
+The PC connects to the Switch for both the benchmark and the test seed. Start the Python command promptly after uploading the NRO. The benchmark listener waits up to 40 seconds.
+
+Use `--peers 4 --variant eager --pause-resume` to compare early writes with four peers and check that a download paused with verified data waiting to be written resumes from its saved checkpoint.
+
+Use `--check-write-policy` to run with one and four peers using the production write policy. The benchmark reports how many batches started immediately or with a batching window, grouped by the number of connected peers at the start of each batch.
+
 ## Crash diagnostics
 
 nxtor writes its log to `/switch/nxtor/nxtor.log` on the microSD card. When the log reaches 256 KiB, nxtor moves it to `nxtor.previous.log` and starts a new file. The log records the launch mode, memory limit, catalog navigation, download events, and cover loading errors. After a crash, save both log files if present and note what was happening on screen. If nxtor exits abruptly, the log may end at the last event written.

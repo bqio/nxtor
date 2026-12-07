@@ -7,7 +7,7 @@ typedef struct DownloadOutput DownloadOutput;
 
 /* Exact path and destination directory are mutually exclusive. */
 DownloadOutput *output_open(const TorrentInfo *info, const char *path, const char *directory,
-                            int split_large_files, DownloadProgress *progress);
+                            int split_large_files, DownloadProgress *progress, DownloadTimings *timings);
 int output_has_piece(const DownloadOutput *output, size_t index);
 uint64_t output_verified_bytes(const DownloadOutput *output);
 int output_check_space(const DownloadOutput *output, DownloadProgress *progress);

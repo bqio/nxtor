@@ -213,8 +213,8 @@ namespace ui
     class GameActivity : public brls::Activity
     {
     public:
-        GameActivity(App &app, const Game &game, std::function<void()> refresh_favorites)
-            : app(app), game(game), refresh_favorites(std::move(refresh_favorites)),
+        GameActivity(App &app, const Game &game, GameDetails details, std::function<void()> refresh_favorites)
+            : app(app), game(game), details(std::move(details)), refresh_favorites(std::move(refresh_favorites)),
               initially_favorite(is_favorite()) {}
 
         brls::View *createContentView() override
@@ -225,7 +225,7 @@ namespace ui
             media->setShrink(1);
             media->setMarginRight(24);
             auto *gallery = new brls::Box(brls::Axis::COLUMN);
-            if (game.description.empty())
+            if (details.description.empty())
             {
                 gallery->setHeight(435);
                 gallery->setMaxHeightPercentage(90);
@@ -258,9 +258,9 @@ namespace ui
             caption->setMarginTop(8);
             media->addView(caption);
             brls::View *description = nullptr;
-            if (!game.description.empty())
+            if (!details.description.empty())
             {
-                description = description_view(game.description);
+                description = description_view(details.description);
                 description->setMarginTop(12);
                 description->setGrow(1);
             }
@@ -319,7 +319,7 @@ namespace ui
             image_urls.reserve(image_count());
             if (!game.poster.empty())
                 image_urls.push_back(game.poster);
-            image_urls.insert(image_urls.end(), game.screenshots.begin(), game.screenshots.end());
+            image_urls.insert(image_urls.end(), details.screenshots.begin(), details.screenshots.end());
             image->loadGallery(image_urls);
             showImage();
             Hints hints;
@@ -349,7 +349,7 @@ namespace ui
     private:
         bool is_favorite() const { return app.catalog_view.favorites.count(game.favorite_id) != 0; }
 
-        size_t image_count() const { return game.screenshots.size() + !game.poster.empty(); }
+        size_t image_count() const { return details.screenshots.size() + !game.poster.empty(); }
 
         bool turn(int direction)
         {
@@ -378,6 +378,7 @@ namespace ui
 
         App &app;
         const Game game;
+        const GameDetails details;
         std::function<void()> refresh_favorites;
         const bool initially_favorite;
         size_t selected = 0;
@@ -388,6 +389,10 @@ namespace ui
 
     void open_game(App &app, const Game &game, std::function<void()> refresh_favorites)
     {
-        brls::Application::pushActivity(new GameActivity(app, game, std::move(refresh_favorites)));
+        auto details = app.catalog.details(game);
+        if (!details)
+            brls::Application::notify("Could not read game details");
+        brls::Application::pushActivity(new GameActivity(app, game, details ? std::move(*details) : GameDetails{},
+                                                        std::move(refresh_favorites)));
     }
 } // namespace ui

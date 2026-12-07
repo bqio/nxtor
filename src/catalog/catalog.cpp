@@ -44,28 +44,35 @@ namespace
     class CatalogInput : public std::streambuf
     {
     public:
-        CatalogInput(std::FILE *file, const std::atomic_bool &cancelled)
-            : file(file), cancelled(cancelled) {}
+        CatalogInput(std::FILE *file, size_t size, const std::atomic_bool *cancelled = nullptr)
+            : file(file), size(size), cancelled(cancelled) {}
+
+        size_t position() const
+        {
+            return bytes_read - (gptr() ? static_cast<size_t>(egptr() - gptr()) : 0);
+        }
 
         Clock::duration read_time{};
 
     protected:
         int_type underflow() override
         {
-            if (cancelled.load(std::memory_order_relaxed))
+            if (bytes_read == size || (cancelled && cancelled->load(std::memory_order_relaxed)))
                 return traits_type::eof();
             const auto start = Clock::now();
-            const size_t count = std::fread(buffer, 1, sizeof buffer, file);
+            const size_t count = std::fread(buffer, 1, std::min(sizeof buffer, size - bytes_read), file);
             read_time += Clock::now() - start;
             if (count == 0)
                 return traits_type::eof();
+            bytes_read += count;
             setg(buffer, buffer, buffer + count);
             return traits_type::to_int_type(*gptr());
         }
 
     private:
         std::FILE *file;
-        const std::atomic_bool &cancelled;
+        size_t size, bytes_read = 0;
+        const std::atomic_bool *cancelled;
         char buffer[32 * 1024];
     };
 
@@ -152,10 +159,16 @@ namespace
         game.search_title = fold(game.title);
         game.magnet = string_field(row, "magnetURI");
         game.poster = string_field(row, "poster");
-        game.description = string_field(row, "description");
         game.size = positive_integer<uint64_t>(row, "size");
         game.published = positive_integer<int64_t>(row, "published_date");
         game.favorite_id = favorite_id(game);
+        return game;
+    }
+
+    GameDetails read_details(const Json &row)
+    {
+        GameDetails details;
+        details.description = string_field(row, "description");
         auto screenshots = row.find("screenshots");
         if (screenshots != row.end() && screenshots->is_array())
         {
@@ -163,11 +176,11 @@ namespace
             {
                 if (image.is_string() && !image.get_ref<const std::string &>().empty())
                 {
-                    game.screenshots.push_back(image.get<std::string>());
+                    details.screenshots.push_back(image.get<std::string>());
                 }
             }
         }
-        return game;
+        return details;
     }
 
 } // namespace
@@ -278,21 +291,22 @@ CatalogLoad Catalog::load(const std::string &path, const std::atomic_bool &cance
     {
         return errno == ENOENT || errno == ENOTDIR ? CatalogLoad::Missing : CatalogLoad::OpenError;
     }
-    if (std::fseek(file.get(), 0, SEEK_END) != 0)
+    struct stat source{};
+    if (fstat(fileno(file.get()), &source) != 0 || !S_ISREG(source.st_mode) || source.st_size < 0)
         return CatalogLoad::ReadError;
-    long size = std::ftell(file.get());
-    if (size < 0 || std::fseek(file.get(), 0, SEEK_SET) != 0)
-        return CatalogLoad::ReadError;
-    if (size == 0)
+    if (source.st_size == 0)
         return CatalogLoad::Empty;
-    if (static_cast<size_t>(size) > max_file_size)
+    if (static_cast<uint64_t>(source.st_size) > max_file_size)
         return CatalogLoad::TooLarge;
+    const auto size = static_cast<size_t>(source.st_size);
+    CatalogInput reader(file.get(), size, &cancelled);
     std::vector<Game> games;
     bool envelope = false, games_array = false;
     std::string key;
     uint64_t next_version = 0;
     bool duplicate_field = false, seen_version = false, seen_games = false;
-    // Extract each record and discard its JSON tree before parsing the next one.
+    std::optional<size_t> record_start;
+    // Keep only the fields needed for browsing and remember where to read the full record.
     auto collect = [&](int depth, Json::parse_event_t event, Json &value)
     {
         using Event = Json::parse_event_t;
@@ -315,19 +329,33 @@ CatalogLoad Catalog::load(const std::string &path, const std::atomic_bool &cance
             if (event == Event::array_end)
                 games_array = false;
         }
-        if (event == Event::object_end && ((!envelope && depth == 1) || (games_array && depth == 2)))
-        {
-            if (!duplicate_field && (!next_version || next_version > current_version))
-            {
-                auto game = read_game(value);
-                if (!game.title.empty())
-                    games.push_back(std::move(game));
-            }
+        const int row_depth = envelope ? 2 : 1;
+        if (record_start && depth == row_depth + 1 && event == Event::key
+            && (value == "description" || value == "screenshots"))
             return false;
+        if (depth == row_depth && (!envelope || games_array))
+        {
+            // The input adapter has consumed the opening or closing brace at these callbacks.
+            if (event == Event::object_start)
+                record_start = reader.position() - 1;
+            else if (event == Event::object_end && record_start)
+            {
+                if (!duplicate_field && (!next_version || next_version > current_version))
+                {
+                    auto game = read_game(value);
+                    if (!game.title.empty())
+                    {
+                        game.record_offset = static_cast<uint32_t>(*record_start);
+                        game.record_length = static_cast<uint32_t>(reader.position() - *record_start);
+                        games.push_back(std::move(game));
+                    }
+                }
+                record_start.reset();
+                return false;
+            }
         }
         return true;
     };
-    CatalogInput reader(file.get(), cancelled);
     std::istream input(&reader);
     const auto parse_started = Clock::now();
     auto parsed = Json::parse(input, collect, false);
@@ -337,7 +365,7 @@ CatalogLoad Catalog::load(const std::string &path, const std::atomic_bool &cance
     const auto milliseconds = [](Clock::duration duration) {
         return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(duration).count());
     };
-    diagnostics_log("catalog: bytes=%ld entries=%zu open_ms=%lld read_ms=%lld parse_ms=%lld",
+    diagnostics_log("catalog: bytes=%zu entries=%zu open_ms=%lld read_ms=%lld parse_ms=%lld",
                     size, games.size(), milliseconds(parse_started - started), milliseconds(reader.read_time),
                     milliseconds(parse_elapsed - reader.read_time));
     if (std::ferror(file.get()))
@@ -352,9 +380,37 @@ CatalogLoad Catalog::load(const std::string &path, const std::atomic_bool &cance
     }
     else if (require_version || !parsed.is_array())
         return CatalogLoad::InvalidJson;
+    if (reader.position() != size)
+        return CatalogLoad::ReadError;
     entries = std::move(games);
+    source_path = path;
+    source_size = size;
+    source_modified = source.st_mtim;
     version = next_version;
     return CatalogLoad::Ready;
+}
+
+std::optional<GameDetails> Catalog::details(const Game &game) const
+{
+    if (!game.record_length || static_cast<uint64_t>(game.record_offset) + game.record_length > source_size)
+        return std::nullopt;
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> file(
+        std::fopen(source_path.c_str(), "rb"), std::fclose);
+    struct stat source{};
+    if (!file || fstat(fileno(file.get()), &source) != 0 || !S_ISREG(source.st_mode)
+        || source.st_size < 0 || static_cast<uint64_t>(source.st_size) != source_size
+        || source.st_mtim.tv_sec != source_modified.tv_sec
+        || source.st_mtim.tv_nsec != source_modified.tv_nsec
+        || std::fseek(file.get(), game.record_offset, SEEK_SET) != 0)
+        return std::nullopt;
+
+    CatalogInput reader(file.get(), game.record_length);
+    std::istream input(&reader);
+    const auto row = Json::parse(input, nullptr, false);
+    if (std::ferror(file.get()) || reader.position() != game.record_length || !row.is_object()
+        || string_field(row, "title") != game.title || string_field(row, "magnetURI") != game.magnet)
+        return std::nullopt;
+    return read_details(row);
 }
 
 bool Catalog::has_local_file(const std::string &directory)

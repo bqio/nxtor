@@ -15,6 +15,8 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <list>
+#include <string_view>
+#include <unordered_map>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -84,8 +86,11 @@ namespace
     class ArtworkDiskCache
     {
     public:
-        ArtworkDiskCache()
+        void index()
         {
+            if (indexed)
+                return;
+            indexed = true;
             if (!storage_mkdirs(cache_directory))
                 return;
             DIR *dir = opendir(cache_directory);
@@ -103,8 +108,7 @@ namespace
                 struct stat info{};
                 if (storage_stat(path(name).c_str(), &info) == 0 && S_ISREG(info.st_mode) && info.st_size >= 0)
                 {
-                    entries.push_back({std::move(name), static_cast<size_t>(info.st_size), info.st_mtime});
-                    total += entries.back().size;
+                    add(std::move(name), static_cast<size_t>(info.st_size), info.st_mtime);
                 }
             }
             closedir(dir);
@@ -113,21 +117,32 @@ namespace
         }
 
         int64_t used_bytes() const { return enabled ? static_cast<int64_t>(total) : -1; }
+        bool needs_index() const { return !indexed; }
 
         std::shared_ptr<ImagePixels> read(const std::string &key, ImageSize limit)
         {
-            auto entry = find(key);
-            if (entry == entries.end())
+            const auto target = path(key);
+            const int fd = open(target.c_str(), O_RDONLY);
+            if (fd < 0)
+            {
+                if (indexed && errno == ENOENT)
+                {
+                    const auto entry = find(key);
+                    if (entry != entries.end())
+                        erase(entry);
+                }
                 return nullptr;
-            const int fd = open(path(key).c_str(), O_RDONLY);
+            }
+            const auto entry = find(key);
+            struct stat info{};
             uint32_t header[3]{};
             std::shared_ptr<ImagePixels> image;
-            if (fd >= 0 && storage_read(fd, header, sizeof header)
+            if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && storage_read(fd, header, sizeof header)
                 && header[0] > 0 && header[0] <= static_cast<uint32_t>(limit.width)
                 && header[1] > 0 && header[1] <= static_cast<uint32_t>(limit.height))
             {
                 const size_t size = 4 * header[0] * header[1];
-                if (entry->size == sizeof header + size)
+                if (info.st_size == static_cast<off_t>(sizeof header + size))
                 {
                     image = std::make_shared<ImagePixels>();
                     image->width = header[0];
@@ -138,17 +153,27 @@ namespace
                         image.reset();
                 }
             }
-            if (fd >= 0)
-                close(fd);
+            close(fd);
             if (image)
-                entries.splice(entries.end(), entries, entry);
-            else
+            {
+                if (entry != entries.end())
+                    entries.splice(entries.end(), entries, entry);
+                else if (enabled)
+                {
+                    add(key, static_cast<size_t>(info.st_size), info.st_mtime);
+                    trim(disk_cache_limit);
+                }
+            }
+            else if (entry != entries.end())
                 erase(entry);
+            else
+                unlink(target.c_str());
             return image;
         }
 
         void write(const std::string &key, const ImagePixels &image)
         {
+            index();
             if (!enabled || find(key) != entries.end())
                 return;
             const size_t size = 4 * image.width * image.height;
@@ -165,8 +190,7 @@ namespace
             const bool closed = close(fd) == 0;
             if (written && closed && rename(cache_temp, target.c_str()) == 0)
             {
-                entries.push_back({key, file_size, 0});
-                total += file_size;
+                add(key, file_size, 0);
             }
             else
                 unlink(cache_temp);
@@ -174,6 +198,7 @@ namespace
 
         bool clear()
         {
+            index();
             bool success = enabled;
             for (auto it = entries.begin(); it != entries.end();)
                 success = erase(it++) && success;
@@ -183,14 +208,24 @@ namespace
     private:
         struct Entry { std::string name; size_t size; time_t modified; };
         std::list<Entry> entries;
+        std::unordered_map<std::string_view, std::list<Entry>::iterator> entries_by_name;
         size_t total = 0;
+        bool indexed = false;
         bool enabled = false;
 
         static std::string path(const std::string &key) { return std::string(cache_directory) + "/" + key; }
 
         std::list<Entry>::iterator find(const std::string &key)
         {
-            return std::find_if(entries.begin(), entries.end(), [&](const Entry &entry) { return entry.name == key; });
+            const auto found = entries_by_name.find(key);
+            return found == entries_by_name.end() ? entries.end() : found->second;
+        }
+
+        void add(std::string name, size_t size, time_t modified)
+        {
+            const auto entry = entries.insert(entries.end(), {std::move(name), size, modified});
+            entries_by_name.emplace(entry->name, entry);
+            total += size;
         }
 
         bool erase(std::list<Entry>::iterator entry)
@@ -198,6 +233,7 @@ namespace
             if (unlink(path(entry->name).c_str()) != 0 && errno != ENOENT)
                 return false;
             total -= entry->size;
+            entries_by_name.erase(entry->name);
             entries.erase(entry);
             return true;
         }
@@ -370,14 +406,23 @@ struct ArtworkLoader::State
         if (self.networking && !curl)
             diagnostics_log("artwork: curl_easy_init failed");
         ArtworkDiskCache disk_cache;
-        self.cache_used.store(disk_cache.used_bytes());
+        bool index_when_idle = false;
         std::list<std::pair<std::string, std::shared_ptr<const ImagePixels>>> thumbnails;
         mutexLock(&self.lock);
         while (!self.stopping)
         {
             while (self.queued.empty() && !self.clear_pending && !self.stopping)
             {
-                condvarWait(&self.wake, &self.lock);
+                if (index_when_idle)
+                {
+                    index_when_idle = false;
+                    mutexUnlock(&self.lock);
+                    disk_cache.index();
+                    self.cache_used.store(disk_cache.used_bytes());
+                    mutexLock(&self.lock);
+                }
+                else
+                    condvarWait(&self.wake, &self.lock);
             }
             if (self.stopping)
             {
@@ -398,6 +443,8 @@ struct ArtworkLoader::State
             self.queued.pop_front();
             self.active = job;
             mutexUnlock(&self.lock);
+            std::string key;
+            bool cache_download = false;
             if (!job->cancelled.load())
             {
                 if (job->size == Size::Thumbnail)
@@ -412,7 +459,7 @@ struct ArtworkLoader::State
                 }
                 if (!job->pixels)
                 {
-                    const auto key = artwork_key(*job);
+                    key = artwork_key(*job);
                     const auto limit = image_limit(job->size);
                     auto cached = disk_cache.read(key, job->size == Size::Full ? legacy_detail_limit : limit);
                     if (cached)
@@ -420,8 +467,7 @@ struct ArtworkLoader::State
                     if (!job->pixels && curl && !job->cancelled.load())
                     {
                         load_image(curl.get(), *job);
-                        if (job->pixels && !job->cancelled.load())
-                            disk_cache.write(key, *job->pixels);
+                        cache_download = job->pixels != nullptr;
                     }
                     self.cache_used.store(disk_cache.used_bytes());
                     if (job->size == Size::Thumbnail && job->pixels && !job->cancelled.load())
@@ -435,6 +481,12 @@ struct ArtworkLoader::State
                     job->error = "Network unavailable";
             }
             job->done.store(true);
+            if (cache_download && !job->cancelled.load())
+            {
+                disk_cache.write(key, *job->pixels);
+                self.cache_used.store(disk_cache.used_bytes());
+            }
+            index_when_idle = disk_cache.needs_index();
             mutexLock(&self.lock);
             self.active.reset();
         }

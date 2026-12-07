@@ -14,6 +14,7 @@ extern "C" {
 class DownloadQueue {
 public:
     enum class Status { Queued, Running, Pausing, Paused, Complete, Failed };
+    enum class Update { None, Progress, State };
 
     struct Item {
         std::string title, source, destination;
@@ -33,7 +34,7 @@ public:
     const char *take_delete_error();
     bool removing() const { return pending_removal.has_value() || cleanup != nullptr; }
     bool removing(size_t index) const;
-    bool tick();
+    Update tick();
 
     const bool networking;
     const std::vector<Item> &items() const { return entries; }

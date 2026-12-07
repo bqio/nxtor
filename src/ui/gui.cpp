@@ -207,6 +207,7 @@ int main(int argc, char **argv)
     if (R_FAILED(romfs_result) || !brls::Application::init())
     {
         diagnostics_log("startup: UI initialization failed");
+        diagnostics_shutdown();
         return EXIT_FAILURE;
     }
     const auto ui_initialized = monotonic_ms();
@@ -240,11 +241,11 @@ int main(int argc, char **argv)
             touch.poll();
             if (app.reset_requested)
                 continue;
-            if (app.queue.tick())
-            {
+            const auto queue_update = app.queue.tick();
+            if (queue_update == DownloadQueue::Update::State)
                 ui::catalog_queue_changed(*catalog);
+            if (queue_update != DownloadQueue::Update::None)
                 ui::refresh_downloads(app);
-            }
             ui::refresh_catalog(*catalog);
             ui::refresh_catalog_options(app);
             ui::refresh_download_removal(app);
@@ -273,6 +274,7 @@ int main(int argc, char **argv)
     if (networking)
         curl_global_cleanup();
     diagnostics_log("session end");
+    diagnostics_shutdown();
     if (reset_requested && !reset_application_data(executable))
     {
         ErrorSystemConfig error{};

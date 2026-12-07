@@ -343,8 +343,9 @@ const char *DownloadQueue::take_delete_error()
     return std::exchange(delete_error, nullptr);
 }
 
-bool DownloadQueue::tick()
+DownloadQueue::Update DownloadQueue::tick()
 {
+    bool progress_changed = false;
     if (cleanup && worker_done(cleanup->worker))
         finish_cleanup();
     auto now = std::chrono::steady_clock::now();
@@ -396,7 +397,7 @@ bool DownloadQueue::tick()
             const double eta_seconds = std::chrono::duration<double>(now - eta_baseline.time).count();
             verified_speed = eta_seconds >= 1.0 ? (status.verified - eta_baseline.verified) / eta_seconds : 0;
             item.progress = status;
-            changed = true;
+            progress_changed = true;
         }
     }
     if (networking && !active && !cleanup) {
@@ -433,5 +434,7 @@ bool DownloadQueue::tick()
             changed = true;
         }
     }
-    return std::exchange(changed, false);
+    if (std::exchange(changed, false))
+        return Update::State;
+    return progress_changed ? Update::Progress : Update::None;
 }

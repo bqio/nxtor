@@ -10,6 +10,7 @@
 #endif
 #include <errno.h>
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -42,7 +43,7 @@ typedef struct {
     size_t known;
     uint64_t downloaded;
     uint64_t resumed;
-    uint64_t last_activity;
+    atomic_uint_fast64_t last_activity;
     uint64_t write_ms;
     uint64_t write_wait_ms;
     unsigned char *write_buffer;
@@ -64,6 +65,22 @@ typedef struct {
     int stop_discovery;
 } Swarm;
 
+static void record_activity(Swarm *swarm)
+{
+    const uint_fast64_t now = monotonic_ms();
+    uint_fast64_t previous = atomic_load_explicit(&swarm->last_activity, memory_order_relaxed);
+    while (now > previous && !atomic_compare_exchange_weak_explicit(
+               &swarm->last_activity, &previous, now, memory_order_relaxed, memory_order_relaxed)) {
+        // A peer may have published a newer timestamp while this thread was paused.
+    }
+}
+
+static uint64_t peer_idle_ms(const Swarm *swarm)
+{
+    const uint64_t last = atomic_load_explicit(&swarm->last_activity, memory_order_relaxed);
+    return monotonic_ms() - last;
+}
+
 static int stopped(Swarm *swarm)
 {
     if (interrupted() || swarm->write_failed || swarm->completed == swarm->info->piece_count
@@ -71,7 +88,7 @@ static int stopped(Swarm *swarm)
         return 1;
     if (swarm->write_pending || swarm->writer_busy)
         return 0;
-    const uint64_t idle = monotonic_ms() - swarm->last_activity;
+    const uint64_t idle = peer_idle_ms(swarm);
     if (idle >= swarm->idle_limit)
         return 1;
     if (swarm->probe_webseed && (idle >= WEBSEED_PEER_IDLE_MS
@@ -193,9 +210,7 @@ static void receive_block(void *context, size_t bytes)
     PeerTransfer *transfer = context;
     Swarm *swarm = transfer->swarm;
     transfer->bytes += bytes;
-    mutexLock(&swarm->lock);
-    swarm->last_activity = monotonic_ms();
-    mutexUnlock(&swarm->lock);
+    record_activity(swarm);
     progress_block(swarm->progress, bytes);
 }
 
@@ -245,7 +260,7 @@ static void write_verified_pieces(Swarm *swarm, size_t piece, size_t count,
         memset(swarm->pieces + piece, VERIFIED, count);
         swarm->completed += count;
         swarm->downloaded += len;
-        swarm->last_activity = monotonic_ms();
+        record_activity(swarm);
         while (swarm->first_unverified < swarm->info->piece_count
                && swarm->pieces[swarm->first_unverified] == VERIFIED) {
             ++swarm->first_unverified;
@@ -546,13 +561,13 @@ static int download_swarm(DownloadOutput *output, const TorrentInfo *info,
         .port = port,
         .peers = peers,
         .peer_id = id,
-        .last_activity = monotonic_ms(),
         .idle_limit = (uint64_t)options.idle_seconds * 1000,
         .webseed = webseed,
         .probe_webseed = webseed && retry_peers != NULL && worker_count != 0,
         .dialer = worker_count == 0 ? NULL
                   : peer_dialer_create(info, peers, id, worker_count, options.pex, listener, progress)
     };
+    atomic_init(&swarm.last_activity, monotonic_ms());
     if (swarm.pieces == NULL || (worker_count != 0 && swarm.dialer == NULL)) {
         progress_log(progress, 0, "Could not initialize the piece scheduler.\n");
         peer_dialer_destroy(swarm.dialer);
@@ -628,7 +643,7 @@ static int download_swarm(DownloadOutput *output, const TorrentInfo *info,
     condvarWakeAll(&swarm.work_available);
     mutexUnlock(&swarm.lock);
     worker_join(writer);
-    const int peer_timeout = monotonic_ms() - swarm.last_activity >= swarm.idle_limit;
+    const int peer_timeout = peer_idle_ms(&swarm) >= swarm.idle_limit;
     free(swarm.write_buffer);
     free(swarm.batch_spare);
     worker_join(discoverer);

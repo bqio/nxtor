@@ -264,6 +264,7 @@ CatalogLoad RemoteCatalog::refresh(Catalog &catalog, bool networking, const std:
             || std::rename(pending.path.c_str(), destination.c_str()) != 0)
             return CatalogLoad::CacheError;
         pending.created = false;
+        catalog.source_path = destination;
         version = catalog.version;
         active_slot = slot;
         updated_at = std::time(nullptr);

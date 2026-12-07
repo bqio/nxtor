@@ -4,6 +4,7 @@
 #include "platform/interrupt.h"
 
 #include <switch.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +15,7 @@ struct DownloadProgress {
 
 static Mutex lock;
 static SwitchStatus status;
+static atomic_uint_fast64_t received;
 
 void switch_progress_init(void) { mutexInit(&lock); }
 
@@ -21,6 +23,7 @@ SwitchStatus switch_status(void)
 {
     mutexLock(&lock);
     SwitchStatus current = status;
+    current.received = atomic_load_explicit(&received, memory_order_relaxed);
     mutexUnlock(&lock);
     return current;
 }
@@ -31,6 +34,7 @@ DownloadProgress *progress_start(uint64_t size, size_t pieces, const char *phase
     DownloadProgress *progress = calloc(1, sizeof *progress);
     mutexLock(&lock);
     status = (SwitchStatus){.size = size};
+    atomic_store_explicit(&received, 0, memory_order_relaxed);
     snprintf(status.phase, sizeof status.phase, "%s", phase);
     mutexUnlock(&lock);
     return progress;
@@ -96,18 +100,13 @@ void progress_connection(DownloadProgress *progress, int delta)
 void progress_block(void *context, size_t bytes)
 {
     (void)context;
-    mutexLock(&lock);
-    status.received += bytes;
-    mutexUnlock(&lock);
+    atomic_fetch_add_explicit(&received, bytes, memory_order_relaxed);
 }
 
 uint64_t progress_received(DownloadProgress *progress, uint64_t fallback)
 {
     (void)progress; (void)fallback;
-    mutexLock(&lock);
-    uint64_t bytes = status.received;
-    mutexUnlock(&lock);
-    return bytes;
+    return atomic_load_explicit(&received, memory_order_relaxed);
 }
 
 void progress_verified(DownloadProgress *progress, size_t pieces, uint64_t bytes)

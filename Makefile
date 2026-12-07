@@ -6,7 +6,7 @@ endif
 
 APP_TITLE := nxtor
 APP_AUTHOR := bqio
-APP_VERSION := 1.1.0
+APP_VERSION := 1.2.0
 include $(DEVKITPRO)/libnx/switch_rules
 
 OUTPUT := build/nxtor

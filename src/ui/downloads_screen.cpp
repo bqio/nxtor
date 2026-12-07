@@ -6,12 +6,14 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <dirent.h>
 #include <limits>
 #include <switch.h>
 
 extern "C"
 {
+#include "bittorrent/bencode.h"
 #include "platform/runtime.h"
 #include "platform/storage.h"
 }
@@ -245,6 +247,206 @@ namespace ui
         brls::Button *cancel = nullptr, *remove_files = nullptr;
     };
 
+    class DownloadFilesActivity : public brls::Activity
+    {
+    public:
+        explicit DownloadFilesActivity(const DownloadQueue::Item &item) : title(item.title), source(item.source) {}
+
+        ~DownloadFilesActivity() override { worker_join(worker); }
+
+        brls::View *createContentView() override
+        {
+            auto *content = new brls::Box(brls::Axis::COLUMN);
+            auto *header = new brls::Box(brls::Axis::ROW);
+            header->setMarginBottom(8);
+            auto *name = label(title, 22, true);
+            name->setGrow(1);
+            name->setShrink(1);
+            name->setAutoAnimate(false);
+            header->addView(name);
+            pages = label("", 16, true);
+            pages->setMarginLeft(16);
+            pages->setShrink(0);
+            header->addView(pages);
+            content->addView(header);
+
+            message = label("Reading torrent metadata…", 18, true);
+            message->setFocusable(true);
+            content->addView(message);
+            for (auto &row : rows)
+            {
+                row.view = new brls::Box(brls::Axis::ROW);
+                row.view->setAlignItems(brls::AlignItems::CENTER);
+                row.view->setHeight(44);
+                row.view->setShrink(0);
+                row.view->setPadding(0, 12, 0, 12);
+                row.view->setHighlightCornerRadius(6);
+                row.view->setFocusable(true);
+                row.view->setVisibility(brls::Visibility::GONE);
+                row.path = label("", 18, true);
+                row.path->setGrow(1);
+                row.path->setShrink(1);
+                row.path->setAutoAnimate(true);
+                row.size = label("", 16, true);
+                row.size->setMarginLeft(16);
+                row.size->setShrink(0);
+                row.view->addView(row.path);
+                row.view->addView(row.size);
+                content->addView(row.view);
+            }
+            return frame("Torrent files", content, {{"B", "Back"}}, 10, &help);
+        }
+
+        void onContentAvailable() override
+        {
+            registerAction("Back", brls::BUTTON_B, [this](brls::View *) {
+                poll.stop();
+                close_screen("download-files");
+                return true;
+            }, true, brls::SOUND_BACK);
+            registerAction("Previous", brls::BUTTON_LB, [this](brls::View *) { return turn(-1); });
+            registerAction("Next", brls::BUTTON_RB, [this](brls::View *) { return turn(1); });
+            worker = worker_start([](void *context) { static_cast<DownloadFilesActivity *>(context)->read_files(); },
+                                  this);
+            if (worker)
+            {
+                poll.setCallback([this] { finish_loading(); });
+                poll.start(50);
+            }
+            else
+            {
+                message->setText("Could not read torrent metadata.");
+            }
+        }
+
+    private:
+        struct FileRow
+        {
+            brls::Box *view;
+            brls::Label *path;
+            brls::Label *size;
+        };
+
+        void read_files()
+        {
+            metadata.reset(switch_read_download_metadata(source.c_str(), &info));
+            if (!metadata)
+                return;
+            if (!info.multi_file)
+            {
+                file_count = 1;
+                page_offsets.push_back(1);
+                return;
+            }
+            size_t cursor = 1;
+            int result;
+            TorrentFile file;
+            for (size_t start = cursor; (result = torrent_next_file(&info, &cursor, &file)) == 1; start = cursor)
+            {
+                if (file_count % page_size == 0)
+                    page_offsets.push_back(start);
+                ++file_count;
+            }
+            if (result < 0)
+                page_offsets.clear();
+        }
+
+        static std::string file_path(const TorrentFile &file)
+        {
+            std::string path;
+            for (size_t pos = 1; pos < file.path_len - 1;)
+            {
+                const unsigned char *component;
+                size_t len, consumed;
+                if (!bencode_read_string(file.path + pos, file.path_len - pos, &component, &len, &consumed)
+                    || len == 0)
+                    return "Invalid path";
+                if (!path.empty())
+                    path += '/';
+                path.append(reinterpret_cast<const char *>(component), len);
+                pos += consumed;
+            }
+            return path;
+        }
+
+        void finish_loading()
+        {
+            if (!worker_done(worker))
+                return;
+            poll.stop();
+            worker_join(worker);
+            worker = nullptr;
+            if (page_offsets.empty())
+            {
+                message->setText("Could not read the file list from torrent metadata.");
+                return;
+            }
+            message->setVisibility(brls::Visibility::GONE);
+            if (page_offsets.size() > 1)
+                set_hints(*help, {{"L / R", "Pages"}, {"B", "Back"}});
+            show_page();
+        }
+
+        void show_page()
+        {
+            pages->setText(page_offsets.size() > 1
+                               ? std::to_string(page + 1) + " / " + std::to_string(page_offsets.size())
+                               : "");
+            const size_t count = std::min(page_size, file_count - page * page_size);
+            size_t cursor = page_offsets[page];
+            for (size_t i = 0; i < page_size; ++i)
+            {
+                auto &row = rows[i];
+                if (i >= count)
+                {
+                    row.view->setVisibility(brls::Visibility::GONE);
+                    continue;
+                }
+                uint64_t size = info.total_size;
+                std::string path;
+                if (info.multi_file)
+                {
+                    // The worker has validated the file entries and recorded the page starts.
+                    TorrentFile file;
+                    if (torrent_next_file(&info, &cursor, &file) != 1)
+                        break;
+                    path = file_path(file);
+                    size = file.size;
+                }
+                else
+                {
+                    path.assign(reinterpret_cast<const char *>(info.name), info.name_len);
+                }
+                std::replace_if(path.begin(), path.end(), [](unsigned char ch) { return ch < 32 || ch == 127; }, '?');
+                row.path->setText(std::move(path));
+                row.size->setText(volume(size));
+                row.view->setVisibility(brls::Visibility::VISIBLE);
+            }
+            brls::Application::giveFocus(rows[0].view);
+        }
+
+        bool turn(int direction)
+        {
+            if (worker || (direction < 0 ? page == 0 : page + 1 >= page_offsets.size()))
+                return false;
+            page = direction < 0 ? page - 1 : page + 1;
+            show_page();
+            return true;
+        }
+
+        static constexpr size_t page_size = 10;
+        const std::string title, source;
+        Worker *worker = nullptr;
+        brls::RepeatingTimer poll;
+        TorrentInfo info{};
+        std::unique_ptr<unsigned char, decltype(&std::free)> metadata{nullptr, std::free};
+        std::vector<size_t> page_offsets;
+        size_t page = 0, file_count = 0;
+        FileRow rows[page_size]{};
+        brls::Label *pages = nullptr, *message = nullptr;
+        ControlHints *help = nullptr;
+    };
+
     class DownloadsActivity : public brls::Activity
     {
     public:
@@ -344,6 +546,9 @@ namespace ui
                 }, true, brls::SOUND_CLICK);
                 item->registerAction("Remove", brls::BUTTON_X, [this, index](brls::View *)
                                      { confirm_removal(queue_index(index)); return true; });
+                item->registerAction("Files", brls::BUTTON_Y, [this, index](brls::View *)
+                                     { return open_files(queue_index(index)); });
+                item->setActionAvailable(brls::BUTTON_Y, false);
                 list->addView(item);
                 rows.push_back({item, title, state, fill});
             }
@@ -544,13 +749,18 @@ namespace ui
                 const size_t index = queue_index(i);
                 if (rows[i].view != focus || index >= items.size())
                     continue;
-                if (!app.queue.removing(index))
+                const bool removing = app.queue.removing(index);
+                if (!removing)
                 {
                     if (const char *action = row_action(items[index].state))
                         hints.emplace_back("A", action);
                 }
                 if (!app.queue.removing())
                     hints.emplace_back("X", "Remove");
+                const bool files_available = !removing && switch_download_metadata_available(items[index].source.c_str());
+                rows[i].view->setActionAvailable(brls::BUTTON_Y, files_available);
+                if (files_available)
+                    hints.emplace_back("Y", "Files");
                 break;
             }
             if (page_count() > 1)
@@ -563,6 +773,14 @@ namespace ui
         {
             if (index < app.queue.items().size() && !app.queue.removing() && !app.removal)
                 brls::Application::pushActivity(new RemoveDownloadActivity(app, index));
+        }
+
+        bool open_files(size_t index)
+        {
+            if (index >= app.queue.items().size() || app.queue.removing(index))
+                return false;
+            brls::Application::pushActivity(new DownloadFilesActivity(app.queue.items()[index]));
+            return true;
         }
 
         static void show(brls::View *view, bool visible)

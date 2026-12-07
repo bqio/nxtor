@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "platform/interrupt.h"
 #include "swarm.h"
+#include "torrent.h"
 
 typedef struct {
     char phase[96];
@@ -28,6 +29,10 @@ typedef struct {
 } SwitchOptions;
 
 int switch_download(const char *input, const char *destination, SwitchOptions options);
+/* Checks whether a local metainfo file or magnet cache entry is present. */
+int switch_download_metadata_available(const char *input);
+/* Returns the buffer backing info. The caller frees it after using info. */
+unsigned char *switch_read_download_metadata(const char *input, TorrentInfo *info);
 const char *switch_delete_download(const char *input, const char *destination, SwitchOptions options, int complete);
 /* Returns the target path. The caller frees it. */
 char *switch_download_target(const char *input, const char *destination, SwitchOptions options, int complete);

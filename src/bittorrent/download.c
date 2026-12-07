@@ -3,6 +3,7 @@
 #include "magnet.h"
 #include "output.h"
 #include "peer.h"
+#include "platform/storage.h"
 #include "webseed.h"
 #ifdef __SWITCH__
 #include <switch.h>
@@ -60,6 +61,37 @@ static unsigned char *read_metainfo(const char *path, size_t *len, DownloadProgr
     }
     fclose(file);
     return data;
+}
+
+int switch_download_metadata_available(const char *input)
+{
+    if (magnet_input(input))
+        return magnet_cache_available(input);
+    struct stat info;
+    return storage_stat(input, &info) == 0 && S_ISREG(info.st_mode)
+           && info.st_size > 0 && info.st_size <= METAINFO_LIMIT;
+}
+
+unsigned char *switch_read_download_metadata(const char *input, TorrentInfo *info)
+{
+    if (magnet_input(input)) {
+        MagnetDownload *magnet = calloc(1, sizeof *magnet);
+        if (!magnet)
+            return NULL;
+        unsigned char *data = NULL;
+        if (magnet_cached(input, magnet)) {
+            *info = magnet->info;
+            data = magnet->metainfo;
+        }
+        free(magnet);
+        return data;
+    }
+    size_t len;
+    unsigned char *data = read_metainfo(input, &len, NULL);
+    if (data && torrent_read(data, len, info))
+        return data;
+    free(data);
+    return NULL;
 }
 
 static char *managed_directory(const unsigned char hash[20], const char *destination)

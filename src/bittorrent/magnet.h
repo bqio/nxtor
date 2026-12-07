@@ -12,6 +12,7 @@ typedef struct {
 
 int magnet_input(const char *input);
 int magnet_info_hash(const char *uri, unsigned char hash[20]);
+int magnet_cache_available(const char *uri);
 int magnet_cached(const char *uri, MagnetDownload *result);
 int magnet_resolve(const char *uri, SwarmOptions options, DownloadProgress *progress,
                    MagnetDownload *result);

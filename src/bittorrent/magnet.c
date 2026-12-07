@@ -297,13 +297,13 @@ static int load_metadata(const Magnet *magnet, const unsigned char *data, size_t
 static const char metadata_directory[] = "sdmc:/switch/nxtor/metadata";
 enum { CACHE_PATH_SIZE = sizeof metadata_directory + 1 + 40 + 5 };
 
-static void cache_path(const Magnet *magnet, char path[CACHE_PATH_SIZE])
+static void cache_path(const unsigned char hash[20], char path[CACHE_PATH_SIZE])
 {
-    char name[2 * sizeof magnet->hash + 1];
+    char name[41];
     const char hex[] = "0123456789abcdef";
-    for (size_t i = 0; i < sizeof magnet->hash; ++i) {
-        name[2 * i] = hex[magnet->hash[i] >> 4];
-        name[2 * i + 1] = hex[magnet->hash[i] & 15];
+    for (size_t i = 0; i < 20; ++i) {
+        name[2 * i] = hex[hash[i] >> 4];
+        name[2 * i + 1] = hex[hash[i] & 15];
     }
     name[sizeof name - 1] = '\0';
     snprintf(path, CACHE_PATH_SIZE, "%s/%s.info", metadata_directory, name);
@@ -338,13 +338,25 @@ int magnet_info_hash(const char *uri, unsigned char hash[20])
     return valid;
 }
 
+int magnet_cache_available(const char *uri)
+{
+    unsigned char hash[20];
+    if (!magnet_info_hash(uri, hash))
+        return 0;
+    char path[CACHE_PATH_SIZE];
+    cache_path(hash, path);
+    struct stat info;
+    return storage_stat(path, &info) == 0 && S_ISREG(info.st_mode)
+           && info.st_size > 0 && info.st_size <= TORRENT_METADATA_LIMIT;
+}
+
 int magnet_cached(const char *uri, MagnetDownload *result)
 {
     Magnet magnet = {0};
     int loaded = 0;
     if (parse_magnet(uri, &magnet)) {
         char path[CACHE_PATH_SIZE];
-        cache_path(&magnet, path);
+        cache_path(magnet.hash, path);
         loaded = read_cache(path, &magnet, result);
     }
     free_magnet(&magnet);
@@ -563,7 +575,7 @@ int magnet_resolve(const char *uri, SwarmOptions options, DownloadProgress *prog
     }
 
     char path[CACHE_PATH_SIZE];
-    cache_path(&magnet, path);
+    cache_path(magnet.hash, path);
     if (read_cache(path, &magnet, result)) {
         if (!result->info.private_torrent) {
             for (size_t i = 0; i < magnet.explicit_count; ++i) {

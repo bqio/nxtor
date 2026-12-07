@@ -348,7 +348,6 @@ DownloadQueue::Update DownloadQueue::tick()
     bool progress_changed = false;
     if (cleanup && worker_done(cleanup->worker))
         finish_cleanup();
-    auto now = std::chrono::steady_clock::now();
     if (active) {
         auto &item = entries[*active];
         if (worker_done(transfer->worker)) {
@@ -377,7 +376,8 @@ DownloadQueue::Update DownloadQueue::tick()
                 save();
             }
             changed = true;
-        } else if (now - rate_samples.back().time >= std::chrono::milliseconds(250)) {
+        } else if (const auto now = std::chrono::steady_clock::now();
+                   now - rate_samples.back().time >= std::chrono::milliseconds(250)) {
             auto status = switch_status();
             if (status.received < rate_samples.back().received
                 || status.verified < rate_samples.back().verified
@@ -400,11 +400,12 @@ DownloadQueue::Update DownloadQueue::tick()
             progress_changed = true;
         }
     }
-    if (networking && !active && !cleanup) {
+    if (networking && !active && !cleanup && (dispatch_pending || changed)) {
         auto next = resume_first ? entries.begin() + *resume_first
                     : std::find_if(entries.begin(), entries.end(),
                                  [](const Item &item) { return item.state == Status::Queued; });
-        if (next != entries.end()) {
+        dispatch_pending = next != entries.end();
+        if (dispatch_pending) {
             resume_first.reset();
             transfer->source = next->source;
             transfer->destination = next->destination;
@@ -417,12 +418,13 @@ DownloadQueue::Update DownloadQueue::tick()
             diagnostics_log("download start: index=%zu peers=%zu timeout=%u",
                             static_cast<size_t>(next - entries.begin()), transfer->options.swarm.peer_limit,
                             transfer->options.swarm.idle_seconds);
+            const auto started = std::chrono::steady_clock::now();
             transfer->worker = worker_start(Transfer::run, transfer.get());
             if (transfer->worker) {
                 next->started = true;
                 active = next - entries.begin();
                 next->state = Status::Running;
-                rate_samples.push_back({now, 0, 0});
+                rate_samples.push_back({started, 0, 0});
             } else {
                 diagnostics_log("download: could not start worker");
                 next->state = Status::Failed;

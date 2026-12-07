@@ -32,7 +32,7 @@ typedef struct {
     unsigned char *pieces;
     size_t pending;
     size_t completed;
-    size_t first_unverified;
+    size_t first_pending;
     size_t opening;
     size_t connected;
     size_t peak_connected;
@@ -214,15 +214,34 @@ static void receive_block(void *context, size_t bytes)
     progress_block(swarm->progress, bytes);
 }
 
+static void advance_first_pending(Swarm *swarm)
+{
+    while (swarm->first_pending < swarm->info->piece_count
+           && swarm->pieces[swarm->first_pending] != PENDING) {
+        ++swarm->first_pending;
+    }
+}
+
+static void return_pieces(Swarm *swarm, size_t piece, size_t count)
+{
+    memset(swarm->pieces + piece, PENDING, count);
+    swarm->pending += count;
+    if (piece < swarm->first_pending)
+        swarm->first_pending = piece;
+    condvarWakeAll(&swarm->work_available);
+}
+
 static int reserve_piece(Swarm *swarm, const Peer *peer, size_t *piece)
 {
     mutexLock(&swarm->lock);
     int result = stopped(swarm) ? -1 : 0;
     if (result == 0 && peer_unchoked(peer)) {
-        for (size_t index = swarm->first_unverified; index < swarm->info->piece_count; ++index) {
+        for (size_t index = swarm->first_pending; index < swarm->info->piece_count; ++index) {
             if (swarm->pieces[index] == PENDING && peer_has_piece(peer, index)) {
                 swarm->pieces[index] = IN_PROGRESS;
                 --swarm->pending;
+                if (index == swarm->first_pending)
+                    advance_first_pending(swarm);
                 *piece = index;
                 result = 1;
                 break;
@@ -249,9 +268,7 @@ static void write_verified_pieces(Swarm *swarm, size_t piece, size_t count,
         mutexLock(&swarm->lock);
     }
     if (swarm->write_failed) {
-        memset(swarm->pieces + piece, PENDING, count);
-        swarm->pending += count;
-        condvarWakeAll(&swarm->work_available);
+        return_pieces(swarm, piece, count);
     } else if (!written) {
         swarm->write_failed = 1;
         peer_dialer_stop(swarm->dialer);
@@ -261,10 +278,6 @@ static void write_verified_pieces(Swarm *swarm, size_t piece, size_t count,
         swarm->completed += count;
         swarm->downloaded += len;
         record_activity(swarm);
-        while (swarm->first_unverified < swarm->info->piece_count
-               && swarm->pieces[swarm->first_unverified] == VERIFIED) {
-            ++swarm->first_unverified;
-        }
         if (stopped(swarm)) {
             peer_dialer_stop(swarm->dialer);
             condvarWakeAll(&swarm->work_available);
@@ -327,9 +340,7 @@ static int transfer_piece(Swarm *swarm, Peer *peer, const PeerAddress *address,
     if (!verified) {
         *reason = error ? error : result == PEER_PIECE_UNAVAILABLE ? "piece unavailable" : "SHA-1 verification failed";
         mutexLock(&swarm->lock);
-        swarm->pieces[piece] = PENDING;
-        ++swarm->pending;
-        condvarWakeAll(&swarm->work_available);
+        return_pieces(swarm, piece, 1);
         mutexUnlock(&swarm->lock);
         return 0;
     }
@@ -579,9 +590,7 @@ static int download_swarm(DownloadOutput *output, const TorrentInfo *info,
             swarm.pieces[i] = VERIFIED;
         }
     }
-    while (swarm.first_unverified < info->piece_count && swarm.pieces[swarm.first_unverified] == VERIFIED) {
-        ++swarm.first_unverified;
-    }
+    advance_first_pending(&swarm);
     mutexInit(&swarm.lock);
     mutexInit(&swarm.output_lock);
     condvarInit(&swarm.work_available);

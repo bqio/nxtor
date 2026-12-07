@@ -6,8 +6,10 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <strings.h>
 #include <unistd.h>
@@ -21,6 +23,53 @@ namespace
 {
     constexpr char cache_directory[] = "sdmc:/switch/nxtor/catalog-cache";
     constexpr size_t max_etag_size = 512;
+
+    void skip_json_space(std::string_view &input)
+    {
+        input.remove_prefix(std::min(input.size(), input.find_first_not_of(" \t\r\n")));
+    }
+
+    // A missing file has no value. Zero means the slot needs a full parse to identify its version.
+    std::optional<uint64_t> cache_version_hint(const std::string &path)
+    {
+        auto *file = std::fopen(path.c_str(), "rb");
+        if (!file)
+        {
+            if (errno == ENOENT || errno == ENOTDIR)
+                return std::nullopt;
+            return 0;
+        }
+        char buffer[128];
+        const auto size = std::fread(buffer, 1, sizeof buffer, file);
+        const bool ok = !std::ferror(file);
+        std::fclose(file);
+        if (!ok)
+            return 0;
+
+        std::string_view input(buffer, size);
+        if (input.substr(0, 3) == "\xef\xbb\xbf")
+            input.remove_prefix(3);
+        const auto take = [&](std::string_view token) {
+            skip_json_space(input);
+            if (input.substr(0, token.size()) != token)
+                return false;
+            input.remove_prefix(token.size());
+            return true;
+        };
+        if (!take("{") || !take("\"version\"") || !take(":"))
+            return 0;
+        skip_json_space(input);
+        if (input.empty() || input.front() < '1' || input.front() > '9')
+            return 0;
+        uint64_t version = 0;
+        const auto end = input.data() + input.size();
+        const auto parsed = std::from_chars(input.data(), end, version);
+        if (parsed.ec != std::errc{})
+            return 0;
+        input.remove_prefix(static_cast<size_t>(parsed.ptr - input.data()));
+        skip_json_space(input);
+        return !input.empty() && (input.front() == ',' || input.front() == '}') ? version : 0;
+    }
 
     bool valid_etag(std::string_view value)
     {
@@ -158,19 +207,27 @@ void RemoteCatalog::save_etag(std::string value)
 
 bool RemoteCatalog::load_cache(Catalog &catalog, const std::atomic_bool &cancelled)
 {
-    for (unsigned slot = 0; slot < 2 && !cancelled.load(std::memory_order_relaxed); ++slot)
-    {
-        const auto path = cache_path(slot);
-        if (catalog.load(path, cancelled, true, version) == CatalogLoad::Ready)
-        {
-            version = catalog.version;
-            active_slot = slot;
-            struct stat info{};
-            updated_at = storage_stat(path.c_str(), &info) ? 0 : info.st_mtime;
-        }
-    }
+    if (cancelled.load(std::memory_order_relaxed))
+        return false;
+    const std::string paths[] = {cache_path(0), cache_path(1)};
+    const std::optional<uint64_t> hints[] = {cache_version_hint(paths[0]), cache_version_hint(paths[1])};
+    const auto load_slot = [&](unsigned slot) {
+        if (!hints[slot] || cancelled.load(std::memory_order_relaxed)
+            || catalog.load(paths[slot], cancelled, true, version) != CatalogLoad::Ready)
+            return false;
+        version = catalog.version;
+        active_slot = slot;
+        struct stat info{};
+        updated_at = storage_stat(paths[slot].c_str(), &info) ? 0 : info.st_mtime;
+        return true;
+    };
+    const bool ordered = hints[0].value_or(0) && hints[1].value_or(0);
+    const unsigned first = ordered && *hints[1] > *hints[0] ? 1 : 0;
+    const bool loaded_first = load_slot(first);
+    if (!ordered || !loaded_first || version != *hints[first])
+        load_slot(1 - first);
     if (version)
-        etag = read_etag(cache_path(active_slot) + ".etag");
+        etag = read_etag(paths[active_slot] + ".etag");
     return version != 0;
 }
 

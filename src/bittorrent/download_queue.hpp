@@ -77,4 +77,5 @@ private:
     uint64_t speed = 0;
     uint64_t verified_speed = 0;
     bool changed = false;
+    bool dispatch_pending = true;
 };

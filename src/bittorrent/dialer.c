@@ -281,6 +281,14 @@ size_t peer_dialer_snapshot(PeerDialer *dialer, PeerAddress *addresses, size_t c
     return count;
 }
 
+void peer_dialer_save_candidates(PeerDialer *dialer, TrackerPeers *peers)
+{
+    mutexLock(&dialer->pool_lock);
+    peers->count = dialer->count < TRACKER_PEER_LIMIT ? dialer->count : TRACKER_PEER_LIMIT;
+    memcpy(peers->addresses, dialer->addresses, peers->count * sizeof *peers->addresses);
+    mutexUnlock(&dialer->pool_lock);
+}
+
 void peer_dialer_release(PeerDialer *dialer, size_t candidate, int productive)
 {
     // An accepted connection's source port is not a reconnect or PEX address.

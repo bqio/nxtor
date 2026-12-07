@@ -89,4 +89,4 @@ A local `nxtor.json` takes priority when present. Remove it and restart nxtor to
 2. Launch nxtor without a local `nxtor.json` and enter the printed URL in **− (Settings) → Catalog**. Set **Refresh interval** to `5`. The first download should show **LAN Catalog Test**.
 3. Edit the title in `tools/catalog.example.json`, save it with the same `version`, and wait one check interval. The Switch should keep the old title. Increase `version` and save again. The new title should appear on the next check, within about five seconds.
 
-The server reads the file on every request. To serve your own versioned catalog, pass its path as the second argument. Use `--port` if you need a port other than `8080`.
+The server reads the file on every request and supports conditional checks with `ETag` and gzip for catalog transfers. To serve your own versioned catalog, pass its path as the second argument. Use `--port` if you need a port other than `8080`.

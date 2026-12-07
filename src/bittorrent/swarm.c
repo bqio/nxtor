@@ -15,6 +15,7 @@
 
 enum { PIECE_BUFFER_BUDGET = 256 * 1024 * 1024, DHT_PEER_LIMIT = 64 };
 enum { WRITE_BATCH_BYTES = 1024 * 1024, WRITE_BATCH_DELAY_MS = 150 };
+enum { WEBSEED_NO_PEER_WAIT_MS = 3000, WEBSEED_PEER_IDLE_MS = 10000 };
 enum { PENDING, IN_PROGRESS, VERIFIED };
 
 typedef struct {
@@ -57,15 +58,29 @@ typedef struct {
     int dht_running;
     int tracker_running;
     int webseed;
+    int probe_webseed;
+    int switching_to_webseed;
     int waiting;
     int stop_discovery;
 } Swarm;
 
-static int stopped(const Swarm *swarm)
+static int stopped(Swarm *swarm)
 {
-    return interrupted() || swarm->write_failed || swarm->completed == swarm->info->piece_count
-           || (!swarm->write_pending && !swarm->writer_busy
-               && monotonic_ms() - swarm->last_activity >= swarm->idle_limit);
+    if (interrupted() || swarm->write_failed || swarm->completed == swarm->info->piece_count
+        || swarm->switching_to_webseed)
+        return 1;
+    if (swarm->write_pending || swarm->writer_busy)
+        return 0;
+    const uint64_t idle = monotonic_ms() - swarm->last_activity;
+    if (idle >= swarm->idle_limit)
+        return 1;
+    if (swarm->probe_webseed && (idle >= WEBSEED_PEER_IDLE_MS
+        || (idle >= WEBSEED_NO_PEER_WAIT_MS && !swarm->dht_running && !swarm->connected))) {
+        swarm->switching_to_webseed = 1;
+        peer_dialer_stop(swarm->dialer);
+        return 1;
+    }
+    return 0;
 }
 
 static void add_address(Swarm *swarm, const PeerAddress *address, int from_dht)
@@ -435,9 +450,7 @@ static void download_worker(void *arg)
         }
         condvarWakeAll(&swarm->work_available);
         if (peer == NULL) {
-            int fallback = swarm->webseed && !swarm->dht_running && swarm->connected == 0
-                           && monotonic_ms() - swarm->last_activity >= 3000;
-            int retry = !stopped(swarm) && !fallback
+            int retry = !stopped(swarm)
                         && (swarm->opening != 0 || swarm->connected != 0 || swarm->dht_running
                            || swarm->tracker_running || swarm->known != 0 || swarm->port != 0);
             if (retry && swarm->completed == completed && swarm->discovered == discovered) {
@@ -490,10 +503,10 @@ static void download_worker(void *arg)
     free(data);
 }
 
-int swarm_download(DownloadOutput *output, const TorrentInfo *info,
-                   TrackerPeers *peers, const unsigned char id[20], SwarmOptions options,
-                   int listener, uint16_t port, uint64_t buffer_budget,
-                   DownloadProgress *progress, uint64_t *downloaded)
+static int download_swarm(DownloadOutput *output, const TorrentInfo *info,
+                          TrackerPeers *peers, const unsigned char id[20], SwarmOptions options,
+                          int listener, uint16_t port, uint64_t buffer_budget,
+                          DownloadProgress *progress, uint64_t *downloaded, int *retry_peers)
 {
     size_t worker_count = options.peer_limit;
     const uint64_t started_ms = monotonic_ms();
@@ -519,6 +532,7 @@ int swarm_download(DownloadOutput *output, const TorrentInfo *info,
     diagnostics_log("swarm: piece_bytes=%" PRIu64 " worker_limit=%zu known_peers=%zu listen_port=%u pex=%d",
                     torrent_piece_length(info, 0), worker_count, peers->count, (unsigned)port, !!options.pex);
 #endif
+    const int webseed = options.webseed && webseed_available(info);
     Swarm swarm = {
         .output = output,
         .info = info,
@@ -534,7 +548,8 @@ int swarm_download(DownloadOutput *output, const TorrentInfo *info,
         .peer_id = id,
         .last_activity = monotonic_ms(),
         .idle_limit = (uint64_t)options.idle_seconds * 1000,
-        .webseed = options.webseed && webseed_available(info),
+        .webseed = webseed,
+        .probe_webseed = webseed && retry_peers != NULL && worker_count != 0,
         .dialer = worker_count == 0 ? NULL
                   : peer_dialer_create(info, peers, id, worker_count, options.pex, listener, progress)
     };
@@ -613,11 +628,17 @@ int swarm_download(DownloadOutput *output, const TorrentInfo *info,
     condvarWakeAll(&swarm.work_available);
     mutexUnlock(&swarm.lock);
     worker_join(writer);
+    const int peer_timeout = monotonic_ms() - swarm.last_activity >= swarm.idle_limit;
     free(swarm.write_buffer);
     free(swarm.batch_spare);
     worker_join(discoverer);
     worker_join(refresher);
 
+    int complete = swarm.completed == info->piece_count;
+    const int probe = swarm.switching_to_webseed && !complete
+                      && !swarm.write_failed && !interrupted();
+    if (probe)
+        peer_dialer_save_candidates(swarm.dialer, peers);
     peer_dialer_destroy(swarm.dialer);
 #ifdef __SWITCH__
     diagnostics_log("swarm: tcp elapsed_ms=%" PRIu64 " verified_bytes=%" PRIu64
@@ -629,25 +650,20 @@ int swarm_download(DownloadOutput *output, const TorrentInfo *info,
     (void)started_ms;
 #endif
 
-    int complete = swarm.completed == info->piece_count;
-    const int peer_timeout = monotonic_ms() - swarm.last_activity >= swarm.idle_limit;
     if (!complete && !swarm.write_failed && !interrupted() && swarm.webseed) {
         for (size_t index = 0; index < info->piece_count; ++index) {
             swarm.pieces[index] = swarm.pieces[index] == VERIFIED;
         }
+        // Try each web seed once before giving peer discovery its normal idle window.
         int result = webseed_download(info, output, swarm.pieces, &swarm.completed,
-                                      &swarm.downloaded, options.idle_seconds, progress);
+                                      &swarm.downloaded, probe ? 0 : options.idle_seconds, progress);
         complete = result > 0;
         swarm.write_failed = result < 0;
-        if (!complete) {
-            while (swarm.first_unverified < info->piece_count
-                   && swarm.pieces[swarm.first_unverified]) {
-                ++swarm.first_unverified;
-            }
-        }
+        if (probe && result == 0 && !interrupted())
+            *retry_peers = 1;
     }
     *downloaded = swarm.downloaded;
-    if (!complete && !swarm.write_failed && !interrupted()) {
+    if (!complete && !swarm.write_failed && !interrupted() && (!retry_peers || !*retry_peers)) {
         const char *reason = swarm.webseed ? "Web seeds could not supply the remaining pieces"
                              : swarm.known == 0 ? "No peers found"
                              : peer_timeout ? "Timed out waiting for a verified piece"
@@ -656,5 +672,22 @@ int swarm_download(DownloadOutput *output, const TorrentInfo *info,
                      reason, swarm.completed, info->piece_count);
     }
     free(swarm.pieces);
+    return complete;
+}
+
+int swarm_download(DownloadOutput *output, const TorrentInfo *info,
+                   TrackerPeers *peers, const unsigned char id[20], SwarmOptions options,
+                   int listener, uint16_t port, uint64_t buffer_budget,
+                   DownloadProgress *progress, uint64_t *downloaded)
+{
+    int retry_peers = 0;
+    int complete = download_swarm(output, info, peers, id, options, listener, port, buffer_budget,
+                                  progress, downloaded, &retry_peers);
+    if (retry_peers && !interrupted()) {
+        progress_discovered(progress, peers->count);
+        progress_phase(progress, "Downloading");
+        complete = download_swarm(output, info, peers, id, options, listener, port, buffer_budget,
+                                  progress, downloaded, NULL);
+    }
     return complete;
 }

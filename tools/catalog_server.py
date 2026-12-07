@@ -1,11 +1,27 @@
 """Serve a versioned nxtor catalog over HTTP on the local network."""
 
 import argparse
+import gzip
+import hashlib
 import json
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 from pathlib import Path
+
+
+def accepts_gzip(header):
+    for entry in header.lower().split(","):
+        coding, separator, options = entry.strip().partition(";")
+        if coding.strip() == "gzip":
+            if not separator:
+                return True
+            name, _, value = options.strip().partition("=")
+            try:
+                return name.strip() == "q" and 0 < float(value) <= 1
+            except ValueError:
+                return False
+    return False
 
 
 def main():
@@ -31,10 +47,21 @@ def main():
                 self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "Could not read the catalog file")
                 return
 
-            self.send_response(HTTPStatus.OK)
+            tag = '"' + hashlib.sha256(data).hexdigest() + '"'
+            validators = self.headers.get("If-None-Match", "").split(",")
+            unchanged = any(value.strip().removeprefix("W/") in ("*", tag) for value in validators)
+            self.send_response(HTTPStatus.NOT_MODIFIED if unchanged else HTTPStatus.OK)
+            self.send_header("ETag", "W/" + tag)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Vary", "Accept-Encoding")
+            if unchanged:
+                self.end_headers()
+                return
+            if accepts_gzip(self.headers.get("Accept-Encoding", "")):
+                data = gzip.compress(data, compresslevel=6, mtime=0)
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
 

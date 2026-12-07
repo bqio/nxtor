@@ -22,8 +22,10 @@ public:
 
 private:
     std::string cache_path(unsigned slot) const;
+    void save_etag(std::string value);
     std::string url;
     std::string key;
+    std::string etag;
     uint64_t version = 0;
     std::time_t updated_at = 0;
     unsigned active_slot = 0;

@@ -41,15 +41,22 @@ public:
               brls::Style style, brls::FrameContext *ctx) override;
 
 private:
+    struct GalleryImage {
+        std::string url;
+        std::shared_ptr<ArtworkLoader::Request> request;
+    };
+
     void clearImage();
     void clearGallery();
+    void prefetchGalleryNeighbors();
     void requestImage();
     void showRequest(std::shared_ptr<ArtworkLoader::Request> request);
     ArtworkLoader &loader;
     const ArtworkLoader::Size size;
     std::string displayed_url;
     std::shared_ptr<ArtworkLoader::Request> pending;
-    std::vector<std::shared_ptr<ArtworkLoader::Request>> gallery;
+    std::vector<GalleryImage> gallery;
+    std::optional<size_t> gallery_index;
     bool deferred = false;
     int texture = 0, image_width = 0, image_height = 0;
 };

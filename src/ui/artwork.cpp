@@ -561,10 +561,11 @@ void ArtworkView::clearImage()
 
 void ArtworkView::clearGallery()
 {
-    for (const auto &request : gallery)
-        if (request && !request->done.load())
-            request->cancelled.store(true);
+    for (const auto &image : gallery)
+        if (image.request && !image.request->done.load())
+            image.request->cancelled.store(true);
     gallery.clear();
+    gallery_index.reset();
 }
 
 void ArtworkView::loadGallery(const std::vector<std::string> &urls)
@@ -575,16 +576,62 @@ void ArtworkView::loadGallery(const std::vector<std::string> &urls)
     displayed_url.clear();
     gallery.reserve(urls.size());
     for (const auto &url : urls)
-        gallery.push_back(loader.load(url, size));
+        gallery.push_back({url, nullptr});
 }
 
 void ArtworkView::showGalleryImage(size_t index)
 {
-    const auto request = index < gallery.size() ? gallery[index] : nullptr;
+    if (index >= gallery.size())
+    {
+        clearImage();
+        clearGallery();
+        showRequest(nullptr);
+        return;
+    }
+
+    gallery_index = index;
+    const size_t count = gallery.size();
+    const size_t previous = (index + count - 1) % count;
+    const size_t next = (index + 1) % count;
+    for (size_t i = 0; i < count; ++i)
+    {
+        auto &request = gallery[i].request;
+        if (!request || i == index)
+            continue;
+        if (!request->done.load())
+        {
+            request->cancelled.store(true);
+            request.reset();
+        }
+        else if (i != previous && i != next)
+        {
+            request.reset();
+        }
+    }
+
+    auto &request = gallery[index].request;
+    if (!request)
+        request = loader.load(gallery[index].url, size);
     loader.prioritize(request);
     if (!request)
         clearImage();
     showRequest(request);
+    if (!request)
+        prefetchGalleryNeighbors();
+}
+
+void ArtworkView::prefetchGalleryNeighbors()
+{
+    const size_t count = gallery.size();
+    if (!gallery_index || count < 2)
+        return;
+    const size_t index = *gallery_index;
+    for (const size_t neighbor : {(index + 1) % count, (index + count - 1) % count})
+    {
+        auto &image = gallery[neighbor];
+        if (!image.request)
+            image.request = loader.load(image.url, size);
+    }
 }
 
 void ArtworkView::cancelGallery()
@@ -666,6 +713,7 @@ void ArtworkView::draw(NVGcontext *vg, float x, float y, float width, float heig
             setText(pending->error.empty() ? "Image unavailable" : pending->error);
         }
         pending.reset();
+        prefetchGalleryNeighbors();
         if (texture && size == ArtworkLoader::Size::Full)
             setBackground(brls::ViewBackground::NONE);
         else

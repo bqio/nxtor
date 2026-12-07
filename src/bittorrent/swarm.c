@@ -374,7 +374,8 @@ static int transfer_piece(Swarm *swarm, Peer *peer, const PeerAddress *address,
     if (success && swarm->batch_capacity) {
         if (!swarm->write_pending) {
             swarm->write_piece = piece;
-            swarm->batch_deadline = monotonic_ms() + WRITE_BATCH_DELAY_MS;
+            const int single_peer = swarm->connected == 1;
+            swarm->batch_deadline = monotonic_ms() + (single_peer ? 0 : WRITE_BATCH_DELAY_MS);
         }
         memcpy(swarm->write_buffer + swarm->batch_bytes, *data, len);
         swarm->batch_bytes += len;

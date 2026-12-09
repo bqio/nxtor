@@ -232,16 +232,24 @@ namespace ui
             if (now < next_storage_refresh)
                 return;
             next_storage_refresh = now + 5000;
-            std::string text = "microSD space unavailable";
-            if (auto *sd = fsdevGetDeviceFileSystem("sdmc"))
+            const auto free_space = [](FsFileSystem *fs) -> std::string {
+                s64 free = 0;
+                if (!fs || R_FAILED(fsFsGetFreeSpace(fs, "/", &free)) || free < 0)
+                    return "—";
+                return volume(free);
+            };
+
+            auto text = "Free · SD " + free_space(fsdevGetDeviceFileSystem("sdmc")) + " · NAND ";
+            FsFileSystem nand{};
+            if (R_SUCCEEDED(fsOpenContentStorageFileSystem(&nand, FsContentStorageId_User)))
             {
-                s64 free = 0, total = 0;
-                if (R_SUCCEEDED(fsFsGetFreeSpace(sd, "/", &free))
-                    && R_SUCCEEDED(fsFsGetTotalSpace(sd, "/", &total)) && free >= 0 && total > 0)
-                    text = "microSD · " + volume(free) + " free of " + volume(total);
+                text += free_space(&nand);
+                fsFsClose(&nand);
             }
+            else
+                text += "—";
             if (storage->getFullText() != text)
-                storage->setText(text);
+                storage->setText(std::move(text));
         }
 
         void download_queue_changed()
@@ -323,7 +331,7 @@ namespace ui
             header_info->setAlignItems(brls::AlignItems::CENTER);
             header_info->setMarginLeft(16);
             filter_summary = label("", 14, true);
-            filter_summary->setMarginRight(24);
+            filter_summary->setMarginRight(16);
             header_info->addView(filter_summary);
             storage = label("", 14, true);
             storage->setHorizontalAlign(brls::HorizontalAlign::RIGHT);

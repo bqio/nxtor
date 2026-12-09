@@ -686,12 +686,6 @@ void ArtworkView::prefetchGalleryNeighbors()
     }
 }
 
-void ArtworkView::cancelGallery()
-{
-    clearImage();
-    clearGallery();
-}
-
 void ArtworkView::showImage(const std::string &url)
 {
     if (size == ArtworkLoader::Size::Thumbnail && url == displayed_url

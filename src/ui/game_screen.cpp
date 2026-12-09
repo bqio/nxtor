@@ -333,7 +333,6 @@ namespace ui
         void onContentAvailable() override
         {
             registerAction("Back", brls::BUTTON_B, [this](brls::View *) {
-                image->cancelGallery();
                 close_screen("game", initially_favorite != is_favorite()
                     ? refresh_favorites : std::function<void()>());
                 return true;

@@ -36,7 +36,6 @@ public:
     void showImage(const std::string &url);
     void loadGallery(const std::vector<std::string> &urls);
     void showGalleryImage(size_t index);
-    void cancelGallery();
     void draw(NVGcontext *vg, float x, float y, float width, float height,
               brls::Style style, brls::FrameContext *ctx) override;
 

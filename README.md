@@ -42,6 +42,18 @@ Make the Nintendo Switch a single place to browse and download games. The open B
       Open the sidebar to adjust catalog and BitTorrent options or find maintenance tools.
     </td>
   </tr>
+  <tr>
+    <td>
+      <strong>Torrent files</strong><br />
+      <a href="assets/screenshoots/2026120909315300-33A4AD590D02E0B01C7CD8389178EC49.jpg"><img src="assets/screenshoots/2026120909315300-33A4AD590D02E0B01C7CD8389178EC49.jpg" alt="Torrent file list with NSZ packages for the Kero Blaster base game and update" width="450" /></a><br />
+      Browse the downloaded files and select the package you want to install.
+    </td>
+    <td>
+      <strong>Install package</strong><br />
+      <a href="assets/screenshoots/2026120909320900-33A4AD590D02E0B01C7CD8389178EC49.jpg"><img src="assets/screenshoots/2026120909320900-33A4AD590D02E0B01C7CD8389178EC49.jpg" alt="Install dialog with microSD and NAND options and an estimate of the space needed" width="450" /></a><br />
+      Choose microSD or internal storage and check the estimated space needed before installing.
+    </td>
+  </tr>
 </table>
 
 ## Source layout

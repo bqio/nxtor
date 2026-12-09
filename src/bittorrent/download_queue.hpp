@@ -27,7 +27,7 @@ public:
     DownloadQueue(bool available, std::string state_directory);
     ~DownloadQueue();
     bool add(std::string title, std::string source, std::string destination, SwitchOptions options);
-    bool contains_source(const std::string &source) const;
+    std::optional<size_t> index_for_source(const std::string &source) const;
     std::optional<Status> status_for_source(const std::string &source) const;
     void toggle(size_t index);
     bool remove(size_t index, bool delete_files);

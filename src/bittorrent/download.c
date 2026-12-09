@@ -309,6 +309,21 @@ static char *target_path(const TorrentInfo *info, const char *destination, Switc
     return target;
 }
 
+char *switch_download_file_path(const TorrentInfo *info, const TorrentFile *file,
+                                const char *destination, SwitchOptions options)
+{
+    if (!safe_destination(destination) || info->multi_file != (file != NULL)
+        || (options.exact_output && destination[strlen(destination) - 1] == '/'))
+        return NULL;
+    char *target = options.exact_output ? output_target_path(NULL, destination, NULL, 1)
+                                       : target_path(info, destination, options, 1);
+    if (!target || !file)
+        return target;
+    char *path = output_file_path(target, file);
+    free(target);
+    return path;
+}
+
 char *switch_download_target(const char *input, const char *destination, SwitchOptions options, int complete)
 {
     if (!safe_destination(destination))

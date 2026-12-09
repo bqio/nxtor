@@ -232,24 +232,26 @@ void DownloadQueue::cycle_sd_format()
         sd_format_override.reset();
 }
 
-bool DownloadQueue::contains_source(const std::string &source) const
+std::optional<size_t> DownloadQueue::index_for_source(const std::string &source) const
 {
-    return status_for_source(source).has_value();
+    if (source.empty())
+        return std::nullopt;
+    std::optional<size_t> index;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const auto &item = entries[i];
+        if (item.source == source) {
+            if (item.state == Status::Complete)
+                return i;
+            index = i;
+        }
+    }
+    return index;
 }
 
 std::optional<DownloadQueue::Status> DownloadQueue::status_for_source(const std::string &source) const
 {
-    if (source.empty())
-        return std::nullopt;
-    std::optional<Status> state;
-    for (const auto &item : entries) {
-        if (item.source == source) {
-            if (item.state == Status::Complete)
-                return item.state;
-            state = item.state;
-        }
-    }
-    return state;
+    const auto index = index_for_source(source);
+    return index ? std::optional{entries[*index].state} : std::nullopt;
 }
 
 void DownloadQueue::toggle(size_t index)

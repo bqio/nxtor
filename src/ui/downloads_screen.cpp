@@ -1,14 +1,17 @@
 #include "screens.hpp"
 #include "widgets.hpp"
 #include "diagnostics/diagnostics.hpp"
+#include "install/nsp.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <dirent.h>
 #include <limits>
+#include <strings.h>
 #include <switch.h>
 
 extern "C"
@@ -250,9 +253,16 @@ namespace ui
     class DownloadFilesActivity : public brls::Activity
     {
     public:
-        explicit DownloadFilesActivity(const DownloadQueue::Item &item) : title(item.title), source(item.source) {}
+        explicit DownloadFilesActivity(const DownloadQueue::Item &item)
+            : title(item.title), source(item.source), destination(item.destination), options(item.options),
+              complete(item.state == DownloadQueue::Status::Complete) {}
 
-        ~DownloadFilesActivity() override { worker_join(worker); }
+        ~DownloadFilesActivity() override
+        {
+            cancel_installed_scan.store(true);
+            worker_join(installed_worker);
+            worker_join(worker);
+        }
 
         brls::View *createContentView() override
         {
@@ -273,6 +283,8 @@ namespace ui
             message = label("Reading torrent metadata…", 18, true);
             message->setFocusable(true);
             content->addView(message);
+            const auto installed_color = brls::Application::getThemeVariant() == brls::ThemeVariant::DARK
+                ? nvgRGB(108, 226, 146) : nvgRGB(19, 107, 53);
             for (auto &row : rows)
             {
                 row.view = new brls::Box(brls::Axis::ROW);
@@ -283,6 +295,15 @@ namespace ui
                 row.view->setHighlightCornerRadius(6);
                 row.view->setFocusable(true);
                 row.view->setVisibility(brls::Visibility::GONE);
+                row.view->registerAction("Install", brls::BUTTON_A, [file = &row](brls::View *) {
+                    if (file->install_path.empty())
+                        return false;
+                    open_package_install(file->display_name, file->install_path, file->file_size, [file] {
+                        file->installed->setVisibility(brls::Visibility::VISIBLE);
+                    });
+                    return true;
+                });
+                row.view->setActionAvailable(brls::BUTTON_A, false);
                 row.path = label("", 18, true);
                 row.path->setGrow(1);
                 row.path->setShrink(1);
@@ -290,8 +311,14 @@ namespace ui
                 row.size = label("", 16, true);
                 row.size->setMarginLeft(16);
                 row.size->setShrink(0);
+                row.installed = label("Installed", 16, true);
+                row.installed->setTextColor(installed_color);
+                row.installed->setMarginLeft(12);
+                row.installed->setShrink(0);
+                row.installed->setVisibility(brls::Visibility::GONE);
                 row.view->addView(row.path);
                 row.view->addView(row.size);
+                row.view->addView(row.installed);
                 content->addView(row.view);
             }
             return frame("Torrent files", content, {{"B", "Back"}}, 10, &help);
@@ -301,11 +328,14 @@ namespace ui
         {
             registerAction("Back", brls::BUTTON_B, [this](brls::View *) {
                 poll.stop();
+                installed_poll.stop();
+                cancel_installed_scan.store(true);
                 close_screen("download-files");
                 return true;
             }, true, brls::SOUND_BACK);
             registerAction("Previous", brls::BUTTON_LB, [this](brls::View *) { return turn(-1); });
             registerAction("Next", brls::BUTTON_RB, [this](brls::View *) { return turn(1); });
+            installed_poll.setCallback([this] { finish_installed_scan(); });
             worker = worker_start([](void *context) { static_cast<DownloadFilesActivity *>(context)->read_files(); },
                                   this);
             if (worker)
@@ -325,6 +355,9 @@ namespace ui
             brls::Box *view;
             brls::Label *path;
             brls::Label *size;
+            brls::Label *installed;
+            std::string display_name, install_path;
+            uint64_t file_size = 0;
         };
 
         void read_files()
@@ -382,8 +415,6 @@ namespace ui
                 return;
             }
             message->setVisibility(brls::Visibility::GONE);
-            if (page_offsets.size() > 1)
-                set_hints(*help, {{"L / R", "Pages"}, {"B", "Back"}});
             show_page();
         }
 
@@ -394,9 +425,13 @@ namespace ui
                                : "");
             const size_t count = std::min(page_size, file_count - page * page_size);
             size_t cursor = page_offsets[page];
+            bool can_install = false;
             for (size_t i = 0; i < page_size; ++i)
             {
                 auto &row = rows[i];
+                row.install_path.clear();
+                row.view->setActionAvailable(brls::BUTTON_A, false);
+                row.installed->setVisibility(brls::Visibility::GONE);
                 if (i >= count)
                 {
                     row.view->setVisibility(brls::Visibility::GONE);
@@ -404,10 +439,10 @@ namespace ui
                 }
                 uint64_t size = info.total_size;
                 std::string path;
+                TorrentFile file{};
                 if (info.multi_file)
                 {
                     // The worker has validated the file entries and recorded the page starts.
-                    TorrentFile file;
                     if (torrent_next_file(&info, &cursor, &file) != 1)
                         break;
                     path = file_path(file);
@@ -417,12 +452,79 @@ namespace ui
                 {
                     path.assign(reinterpret_cast<const char *>(info.name), info.name_len);
                 }
+                const char *extension = path.c_str() + (path.size() > 4 ? path.size() - 4 : 0);
+                if (complete && (strcasecmp(extension, ".nsp") == 0 || strcasecmp(extension, ".nsz") == 0))
+                {
+                    std::unique_ptr<char, decltype(&std::free)> local(
+                        switch_download_file_path(&info, info.multi_file ? &file : nullptr, destination.c_str(), options),
+                        std::free);
+                    if (local)
+                    {
+                        row.install_path = local.get();
+                        row.file_size = size;
+                        row.view->setActionAvailable(brls::BUTTON_A, true);
+                        can_install = true;
+                    }
+                }
                 std::replace_if(path.begin(), path.end(), [](unsigned char ch) { return ch < 32 || ch == 127; }, '?');
-                row.path->setText(std::move(path));
+                row.display_name = std::move(path);
+                row.path->setText(row.display_name);
                 row.size->setText(volume(size));
                 row.view->setVisibility(brls::Visibility::VISIBLE);
             }
+            Hints hints;
+            if (can_install)
+                hints.emplace_back("A", "Install");
+            if (page_offsets.size() > 1)
+                hints.emplace_back("L / R", "Pages");
+            hints.emplace_back("B", "Back");
+            set_hints(*help, std::move(hints));
             brls::Application::giveFocus(rows[0].view);
+            if (installed_worker)
+                cancel_installed_scan.store(true);
+            else
+                start_installed_scan();
+        }
+
+        void start_installed_scan()
+        {
+            if (std::none_of(std::begin(rows), std::end(rows), [](const FileRow &row) { return !row.install_path.empty(); }))
+                return;
+            for (size_t i = 0; i < page_size; ++i)
+                scanned_packages[i] = {rows[i].install_path, rows[i].file_size};
+            scanned_page = page;
+            cancel_installed_scan.store(false);
+            installed_worker = worker_start([](void *context) {
+                auto &self = *static_cast<DownloadFilesActivity *>(context);
+                try
+                {
+                    install::check_installed(self.scanned_packages.data(), self.scanned_packages.size(),
+                                             self.cancel_installed_scan);
+                }
+                catch (const std::exception &error)
+                {
+                    diagnostics_log("Could not check installed packages: %s", error.what());
+                }
+            }, this);
+            if (installed_worker)
+                installed_poll.start(50);
+        }
+
+        void finish_installed_scan()
+        {
+            if (!worker_done(installed_worker))
+                return;
+            installed_poll.stop();
+            worker_join(installed_worker);
+            installed_worker = nullptr;
+            if (scanned_page != page || cancel_installed_scan.load())
+            {
+                start_installed_scan();
+                return;
+            }
+            for (size_t i = 0; i < page_size; ++i)
+                if (scanned_packages[i].installed)
+                    rows[i].installed->setVisibility(brls::Visibility::VISIBLE);
         }
 
         bool turn(int direction)
@@ -435,9 +537,16 @@ namespace ui
         }
 
         static constexpr size_t page_size = 10;
-        const std::string title, source;
+        const std::string title, source, destination;
+        const SwitchOptions options;
+        const bool complete;
         Worker *worker = nullptr;
+        Worker *installed_worker = nullptr;
         brls::RepeatingTimer poll;
+        brls::RepeatingTimer installed_poll;
+        std::atomic<bool> cancel_installed_scan{false};
+        std::array<install::PackageStatus, page_size> scanned_packages;
+        size_t scanned_page = 0;
         TorrentInfo info{};
         std::unique_ptr<unsigned char, decltype(&std::free)> metadata{nullptr, std::free};
         std::vector<size_t> page_offsets;
@@ -547,7 +656,7 @@ namespace ui
                 item->registerAction("Remove", brls::BUTTON_X, [this, index](brls::View *)
                                      { confirm_removal(queue_index(index)); return true; });
                 item->registerAction("Files", brls::BUTTON_Y, [this, index](brls::View *)
-                                     { return open_files(queue_index(index)); });
+                                     { return open_download_files(app.queue, queue_index(index)); });
                 item->setActionAvailable(brls::BUTTON_Y, false);
                 list->addView(item);
                 rows.push_back({item, title, state, fill});
@@ -775,14 +884,6 @@ namespace ui
                 brls::Application::pushActivity(new RemoveDownloadActivity(app, index));
         }
 
-        bool open_files(size_t index)
-        {
-            if (index >= app.queue.items().size() || app.queue.removing(index))
-                return false;
-            brls::Application::pushActivity(new DownloadFilesActivity(app.queue.items()[index]));
-            return true;
-        }
-
         static void show(brls::View *view, bool visible)
         {
             view->setVisibility(visible ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
@@ -840,6 +941,14 @@ namespace ui
     {
         diagnostics_log("ui: open downloads items=%zu", app.queue.items().size());
         brls::Application::pushActivity(new DownloadsActivity(app));
+    }
+
+    bool open_download_files(const DownloadQueue &queue, size_t index)
+    {
+        if (index >= queue.items().size() || queue.removing(index))
+            return false;
+        brls::Application::pushActivity(new DownloadFilesActivity(queue.items()[index]));
+        return true;
     }
 
     void refresh_downloads(App &app)

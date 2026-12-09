@@ -251,7 +251,10 @@ int main(int argc, char **argv)
                 continue;
             const auto queue_update = app.queue.tick();
             if (queue_update == DownloadQueue::Update::State)
+            {
                 ui::catalog_queue_changed(*catalog);
+                ui::refresh_game_download(app);
+            }
             if (queue_update != DownloadQueue::Update::None)
                 ui::refresh_downloads(app);
             ui::refresh_catalog(*catalog);

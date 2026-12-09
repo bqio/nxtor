@@ -128,9 +128,9 @@ static char *output_path(const TorrentInfo *info, const char *path, const char *
     return join_path(directory, name + (directory[len - 1] == '/'));
 }
 
-static char *file_path(DownloadOutput *output, const TorrentFile *file)
+char *output_file_path(const char *target, const TorrentFile *file)
 {
-    char *path = strdup(output->partial);
+    char *path = strdup(target);
     if (path == NULL) {
         return NULL;
     }
@@ -191,7 +191,7 @@ static int build_layout(DownloadOutput *output, const TorrentInfo *info)
     TorrentFile file;
     int status;
     while ((status = torrent_next_file(info, &cursor, &file)) == 1) {
-        if (!remember_file(output, file_path(output, &file), file.size)) {
+        if (!remember_file(output, output_file_path(output->partial, &file), file.size)) {
             return 0;
         }
     }

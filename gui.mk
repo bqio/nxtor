@@ -39,6 +39,7 @@ GUI_FONTS := inter/Inter-Switch.ttf inter/LICENSE.txt material/MaterialIcons-Reg
 GUI_STRINGS := $(patsubst $(BOREALIS_PATH)/resources/%,%,$(wildcard $(BOREALIS_PATH)/resources/i18n/*/brls.json))
 GUI_ASSETS := $(GUI_SHADERS) $(addprefix $(GUI_ROMFS)/,$(GUI_FONTS) $(GUI_STRINGS)) \
               $(GUI_ROMFS)/licenses/borealis/LICENSE $(GUI_ROMFS)/licenses/borealis/NOTICE \
+              $(GUI_ROMFS)/licenses/zstd/LICENSE \
               $(GUI_ROMFS)/audio/startup.bfwav
 
 $(OUTPUT)/%.o: src/%.cpp $(GUI_MAKEFILES) Makefile | $(BOREALIS_SCROLL_HEADER) $(BOREALIS_AUDIO_HEADER)
@@ -102,6 +103,10 @@ $(GUI_ROMFS)/shaders/%_fsh.dksh: $(SHADER_SOURCE)/%_fsh.glsl
 	uam -s frag -o "$@" "$<"
 
 $(GUI_ROMFS)/licenses/borealis/%: $(BOREALIS_PATH)/%
+	@mkdir -p "$(@D)"
+	cp "$<" "$@"
+
+$(GUI_ROMFS)/licenses/zstd/LICENSE: $(PORTLIBS)/licenses/switch-libzstd/LICENSE
 	@mkdir -p "$(@D)"
 	cp "$<" "$@"
 

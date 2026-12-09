@@ -36,3 +36,6 @@ unsigned char *switch_read_download_metadata(const char *input, TorrentInfo *inf
 const char *switch_delete_download(const char *input, const char *destination, SwitchOptions options, int complete);
 /* Returns the target path. The caller frees it. */
 char *switch_download_target(const char *input, const char *destination, SwitchOptions options, int complete);
+/* Resolves a file from the already-read metadata of a completed download. */
+char *switch_download_file_path(const TorrentInfo *info, const TorrentFile *file,
+                                const char *destination, SwitchOptions options);

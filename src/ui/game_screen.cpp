@@ -107,7 +107,7 @@ namespace ui
             setStyle(&download_style);
             applyXMLAttribute("singleLine", "true");
             registerAction("", brls::BUTTON_A, [this](brls::View *)
-                           { start_download(); return true; }, true, brls::SOUND_CLICK);
+                           { activate(); return true; }, true, brls::SOUND_CLICK);
             refresh();
         }
 
@@ -117,19 +117,26 @@ namespace ui
             refresh();
         }
 
-    private:
         void refresh()
         {
-            const bool in_queue = !game.magnet.empty() && app.queue.contains_source(game.magnet);
-            const bool available = !game.magnet.empty() && !in_queue;
-            setText(in_queue ? "In Download Queue" : "Download");
+            const auto index = app.queue.index_for_source(game.magnet);
+            const bool complete = index && app.queue.items()[*index].state == DownloadQueue::Status::Complete;
+            const bool available = !game.magnet.empty() && (!index || (complete && !app.queue.removing(*index)));
+            setText(complete ? "Install" : index ? "In Download Queue" : "Download");
             setState(available ? brls::ButtonState::ENABLED : brls::ButtonState::DISABLED);
             setActionAvailable(brls::BUTTON_A, available);
         }
 
-        void start_download()
+    private:
+        void activate()
         {
-            if (game.magnet.empty() || app.queue.contains_source(game.magnet) || !can_download(app))
+            if (const auto index = app.queue.index_for_source(game.magnet))
+            {
+                if (app.queue.items()[*index].state == DownloadQueue::Status::Complete)
+                    open_download_files(app.queue, *index);
+                return;
+            }
+            if (game.magnet.empty() || !can_download(app))
                 return;
             auto settings = app.settings;
             settings.peer = {};
@@ -217,6 +224,12 @@ namespace ui
             : app(app), game(game), details(std::move(details)), refresh_favorites(std::move(refresh_favorites)),
               initially_favorite(is_favorite()) {}
 
+        ~GameActivity() override
+        {
+            if (app.game_details == this)
+                app.game_details = nullptr;
+        }
+
         brls::View *createContentView() override
         {
             auto *content = new brls::Box(brls::Axis::COLUMN);
@@ -265,7 +278,7 @@ namespace ui
                 description->setGrow(1);
             }
 
-            auto *download = new CatalogDownloadButton(app, game);
+            download = new CatalogDownloadButton(app, game);
             favorite = button(is_favorite() ? "Remove from favorites" : "Add to favorites", [this] {
                 const bool add = !is_favorite();
                 if (app.catalog_view.set_favorite(game, add))
@@ -332,6 +345,7 @@ namespace ui
 
         void onContentAvailable() override
         {
+            app.game_details = this;
             registerAction("Back", brls::BUTTON_B, [this](brls::View *) {
                 close_screen("game", initially_favorite != is_favorite()
                     ? refresh_favorites : std::function<void()>());
@@ -344,6 +358,8 @@ namespace ui
             registerAction("Next image", brls::BUTTON_RB, [this](brls::View *)
                            { return turn(1); });
         }
+
+        void refresh_download() { download->refresh(); }
 
     private:
         bool is_favorite() const { return app.catalog_view.favorites.count(game.favorite_id) != 0; }
@@ -383,6 +399,7 @@ namespace ui
         size_t selected = 0;
         ArtworkView *image = nullptr;
         brls::Label *caption = nullptr;
+        CatalogDownloadButton *download = nullptr;
         brls::Button *favorite = nullptr;
     };
 
@@ -393,5 +410,11 @@ namespace ui
             brls::Application::notify("Could not read game details");
         brls::Application::pushActivity(new GameActivity(app, game, details ? std::move(*details) : GameDetails{},
                                                         std::move(refresh_favorites)));
+    }
+
+    void refresh_game_download(App &app)
+    {
+        if (app.game_details)
+            app.game_details->refresh_download();
     }
 } // namespace ui

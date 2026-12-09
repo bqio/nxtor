@@ -20,7 +20,7 @@ CPPFLAGS := -D__SWITCH__ -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L \
 LDFLAGS := -specs=$(LIBNX)/switch.specs $(ARCH) -L$(PORTLIBS)/lib -L$(LIBNX)/lib
 APP_ICON := assets/icon.jpg
 NROFLAGS = --icon=$(APP_ICON) --nacp=$(TARGET).nacp
-LIBS := -lcurl -lz -lnx
+LIBS := -lcurl -lz -lzstd -lnx
 
 SOURCE_DIRS := $(wildcard src/*/)
 APP_SOURCES := $(foreach dir,$(SOURCE_DIRS),$(wildcard $(dir)*.c $(dir)*.cpp))

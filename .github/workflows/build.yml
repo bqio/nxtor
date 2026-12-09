@@ -32,6 +32,7 @@ jobs:
       - name: Build nxtor
         id: build
         run: |
+          dkp-pacman -Sy --needed --noconfirm switch-libzstd
           make -j"$(nproc)"
           version=$(make --no-print-directory print-version)
           echo "version=$version" >> "$GITHUB_OUTPUT"

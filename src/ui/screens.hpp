@@ -17,6 +17,7 @@ extern "C"
 namespace ui
 {
     class DownloadsActivity;
+    class GameActivity;
     class RemoveDownloadActivity;
     class LanTestActivity;
     class CatalogOptionsActivity;
@@ -54,6 +55,7 @@ namespace ui
         ArtworkLoader artwork;
         SwitchOptions settings = switch_default_options();
         CatalogViewState catalog_view;
+        GameActivity *game_details = nullptr;
         CatalogOptionsActivity *catalog_options = nullptr;
         DownloadsActivity *downloads = nullptr;
         RemoveDownloadActivity *removal = nullptr;
@@ -74,10 +76,13 @@ namespace ui
     void catalog_queue_changed(CatalogActivity &catalog);
     void refresh_catalog(CatalogActivity &catalog);
     void open_game(App &app, const Game &game, std::function<void()> refresh_favorites);
+    void refresh_game_download(App &app);
     void open_options(App &app, std::function<void()> on_return);
     void refresh_catalog_options(App &app);
     void open_about();
     void open_downloads(App &app);
+    bool open_download_files(const DownloadQueue &queue, size_t index);
+    void open_package_install(std::string name, std::string path, uint64_t size, std::function<void()> installed);
     void refresh_downloads(App &app);
     void refresh_download_removal(App &app);
     void refresh_lan_test(App &app);

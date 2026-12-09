@@ -57,7 +57,7 @@ Make the Nintendo Switch a single place to browse and download games. The open B
 Install devkitA64, libnx, and the devkitPro tools. Run these commands from the repository root.
 
 ```bash
-pacman -S --needed switch-curl switch-glfw switch-glm deko3d uam
+pacman -S --needed switch-curl switch-glfw switch-glm switch-libzstd deko3d uam
 git clone https://github.com/natinusala/borealis.git build/borealis
 git -C build/borealis checkout --detach 20e2d33b6c4ffce139ce304c503c04f5b94da920
 MSYS2_ARG_CONV_EXCL='-D' make -j4
@@ -72,12 +72,12 @@ If nxtor cannot find the local catalog, check that `nxtor.json` is in `/switch/n
 ## Catalog and downloads
 
 - Each catalog page shows up to 60 covers in three columns. Moving the focus up or down scrolls the grid. Covers load in the background as they come into view. Press **X** to search by title, **B** to clear the active search, **L / R** to change pages, **A** to open a game's details, or **−** to open settings. You can enter several search terms in any order.
-- In the game details, press **L / R** to cycle through the cover and screenshots. **Download** adds the torrent to the queue and opens **Downloads**. The button is disabled if the torrent is already in the queue. New catalog downloads go to `/switch/nxtor/downloads/{infohash}/`.
+- In the game details, press **L / R** to cycle through the cover and screenshots. **Download** adds the torrent to the queue and opens **Downloads**. Once the download finishes, **Install** opens its file list. New catalog downloads go to `/switch/nxtor/downloads/{infohash}/`.
 - Press **Y** to open **Downloads**. Downloads run one at a time. Press **A** on a download to pause it, return it to the queue, or retry it after an error. nxtor saves the queue in `/switch/nxtor/` on the microSD card. On the next launch, unfinished active and queued downloads automatically resume from their saved pieces. Resume paused downloads manually.
-- In **Downloads**, select a torrent and press **Y** to view its file paths and sizes once its metadata is available. Use **L / R** to change pages and **B** to return to the queue.
+- In **Downloads**, select a torrent and press **Y** to view its file paths and sizes once its metadata is available. **Installed** marks packages whose metadata matches content registered on microSD or internal storage. Use **L / R** to change pages and **B** to return to the queue.
 - Press **X** on a download and choose **Remove from queue** or **Remove and delete files**. nxtor stops an active download before removing it. To delete files for older downloads, nxtor uses the saved magnet metadata or the original `.torrent` file.
 
-nxtor handles downloads. To install a game on your Switch, use a separate tool such as DBI and select the downloaded files under `/switch/nxtor/downloads/`.
+To install a downloaded NSP or NSZ, open the game and choose **Install**, or open the completed item in **Downloads** and press **Y**. Select a package with **A (Install)**. In Application Mode, nxtor installs a base game, full game update, or DLC from an individual package to microSD. It uses the parent application ID from the package to register updates and add-ons. A newer installed version takes precedence. For content that needs a ticket, nxtor reuses the console's existing ticket or submits the matching `.tik` and any accompanying `.cert` to the Switch ticket service. NSZ decompression writes directly to the installation storage. Allow space for the download and the uncompressed installed content.
 
 The BitTorrent engine supports HTTP(S) and UDP trackers, DHT, PEX, web seeds, and SHA-1 piece verification. nxtor caches magnet metadata in `/switch/nxtor/metadata`.
 

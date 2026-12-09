@@ -47,8 +47,9 @@ Make the Nintendo Switch a single place to browse and download games. The open B
 ## Source layout
 
 - `src/bittorrent/` implements the BitTorrent protocol, manages the download queue, imports magnet links, and writes downloaded files.
-- `src/ui/` contains the Borealis interface, cover artwork, and settings.
+- `src/ui/` contains the Borealis interface, cover artwork, settings, and the installation dialog with storage selection and progress.
 - `src/catalog/` loads and searches the catalog.
+- `src/install/` parses NSP and NSZ packages, decompresses NCZ content, handles tickets, and installs content to microSD or internal storage.
 - `src/platform/` handles threads, cancellation, and the Switch file system.
 - `src/diagnostics/` handles application logging.
 
@@ -74,10 +75,12 @@ If nxtor cannot find the local catalog, check that `nxtor.json` is in `/switch/n
 - Each catalog page shows up to 60 covers in three columns. Moving the focus up or down scrolls the grid. Covers load in the background as they come into view. Press **X** to search by title, **B** to clear the active search, **L / R** to change pages, **A** to open a game's details, or **−** to open settings. You can enter several search terms in any order.
 - In the game details, press **L / R** to cycle through the cover and screenshots. **Download** adds the torrent to the queue and opens **Downloads**. Once the download finishes, **Install** opens its file list. New catalog downloads go to `/switch/nxtor/downloads/{infohash}/`.
 - Press **Y** to open **Downloads**. Downloads run one at a time. Press **A** on a download to pause it, return it to the queue, or retry it after an error. nxtor saves the queue in `/switch/nxtor/` on the microSD card. On the next launch, unfinished active and queued downloads automatically resume from their saved pieces. Resume paused downloads manually.
-- In **Downloads**, select a torrent and press **Y** to view its file paths and sizes once its metadata is available. **Installed** marks packages whose metadata matches content registered on microSD or internal storage. Use **L / R** to change pages and **B** to return to the queue.
+- In **Downloads**, select a torrent and press **Y** to view its file paths and sizes once its metadata is available. The **Installed** label lists where the package's content is registered, such as **Installed (microSD)** or **Installed (NAND)**. Use **L / R** to change pages and **B** to return to the queue.
 - Press **X** on a download and choose **Remove from queue** or **Remove and delete files**. nxtor stops an active download before removing it. To delete files for older downloads, nxtor uses the saved magnet metadata or the original `.torrent` file.
 
-To install a downloaded NSP or NSZ, open the game and choose **Install**, or open the completed item in **Downloads** and press **Y**. Select a package with **A (Install)**. In Application Mode, nxtor installs a base game, full game update, or DLC from an individual package to microSD. It uses the parent application ID from the package to register updates and add-ons. A newer installed version takes precedence. For content that needs a ticket, nxtor reuses the console's existing ticket or submits the matching `.tik` and any accompanying `.cert` to the Switch ticket service. NSZ decompression writes directly to the installation storage. Allow space for the download and the uncompressed installed content.
+To install a downloaded NSP or NSZ, open the game and choose **Install**, or open the completed item in **Downloads** and press **Y**. Select a package with **A (Install)**, then choose microSD or the console's internal storage (NAND). The installer shows the estimated space needed and free space before you confirm. During installation, it shows progress, bytes written, and an estimated time remaining when enough progress has been measured.
+
+In Application Mode, nxtor installs a base game, full game update, or DLC from an individual package. It uses the parent application ID to register updates and add-ons. A newer installed version takes precedence. For content that needs a ticket, nxtor reuses the console's existing ticket or submits the matching `.tik` and any accompanying `.cert` to the Switch ticket service. NSZ decompression writes directly to the selected storage. The downloaded package stays on microSD.
 
 The BitTorrent engine supports HTTP(S) and UDP trackers, DHT, PEX, web seeds, and SHA-1 piece verification. nxtor caches magnet metadata in `/switch/nxtor/metadata`.
 

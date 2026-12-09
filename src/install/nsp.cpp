@@ -24,7 +24,6 @@ namespace install
 {
     namespace
     {
-        constexpr auto target = NcmStorageId_SdCard;
         constexpr Result content_meta_not_found = MAKERESULT(5, 7);
         constexpr size_t max_cnmt_size = 16 * 1024 * 1024;
 
@@ -38,9 +37,14 @@ namespace install
             }
         }
 
-        void check_cancel(const Progress &progress)
+        NcmStorageId storage_id(Destination destination)
         {
-            if (progress.cancel.load())
+            return destination == Destination::Nand ? NcmStorageId_BuiltInUser : NcmStorageId_SdCard;
+        }
+
+        void check_cancel(const std::atomic<bool> &cancel)
+        {
+            if (cancel.load())
                 throw std::runtime_error("Installation cancelled.");
         }
 
@@ -191,6 +195,20 @@ namespace install
                 });
                 nca.size = nca.ncz->size();
             }
+
+            std::vector<Nca> prepare(uint64_t expected_size, std::vector<TicketFiles> &tickets,
+                                     const std::atomic<bool> &cancel) const
+            {
+                auto ncas = toc(expected_size, tickets);
+                if (std::count_if(ncas.begin(), ncas.end(), [](const Nca &nca) { return nca.metadata; }) != 1)
+                    throw std::runtime_error("Select a single game, update, or DLC file.");
+                for (auto &nca : ncas)
+                {
+                    check_cancel(cancel);
+                    prepare_compression(nca);
+                }
+                return ncas;
+            }
         };
 
         std::optional<NcmContentId> package_metadata_id(const PackageStatus &status)
@@ -230,7 +248,7 @@ namespace install
             for (size_t i = 0; i < ids.size() && !cancel.load(); ++i)
             {
                 bool present = false;
-                if (!installed[i] && !orphaned[i] && R_SUCCEEDED(ncmContentStorageHas(&storage, &present, &ids[i])))
+                if (!orphaned[i] && R_SUCCEEDED(ncmContentStorageHas(&storage, &present, &ids[i])))
                     installed[i] = present;
             }
             ncmContentStorageClose(&storage);
@@ -423,15 +441,31 @@ namespace install
                 throw std::runtime_error("A newer version of this package is already installed.");
         }
 
+        struct ContentManager {
+            ContentManager() { check(ncmInitialize(), "Could not open the content manager"); }
+            ~ContentManager() { ncmExit(); }
+        };
+
+        struct ContentStorage {
+            NcmContentStorage handle{};
+
+            explicit ContentStorage(NcmStorageId location)
+            {
+                check(ncmOpenContentStorage(&handle, location), "Could not open the selected content storage");
+            }
+
+            ~ContentStorage() { ncmContentStorageClose(&handle); }
+        };
+
         struct Session {
             std::vector<Nca> &ncas;
             bool &cleanup_failed;
-            NcmContentStorage storage{};
-            NcmContentMetaDatabase db{}, internal_db{};
+            NcmContentStorage &storage;
+            NcmContentMetaDatabase db{}, other_db{};
             Service manager{}, es{};
             std::vector<FsRightsId> imported_tickets;
             NcmContentMetaKey key{};
-            bool ncm = false, ns = false, added_meta = false, success = false;
+            bool ns = false, added_meta = false, success = false;
 
             ~Session()
             {
@@ -467,11 +501,9 @@ namespace install
                         }
                 if (serviceIsActive(&es)) serviceClose(&es);
                 if (serviceIsActive(&manager)) serviceClose(&manager);
-                if (serviceIsActive(&internal_db.s)) ncmContentMetaDatabaseClose(&internal_db);
+                if (serviceIsActive(&other_db.s)) ncmContentMetaDatabaseClose(&other_db);
                 if (serviceIsActive(&db.s)) ncmContentMetaDatabaseClose(&db);
-                if (serviceIsActive(&storage.s)) ncmContentStorageClose(&storage);
                 if (ns) nsExit();
-                if (ncm) ncmExit();
             }
 
             void authorize(const Package &package, const std::vector<TicketFiles> &tickets,
@@ -479,7 +511,7 @@ namespace install
             {
                 if (same_rights_id(rights, FsRightsId{}))
                     return;
-                check_cancel(progress);
+                check_cancel(progress.cancel);
                 if (!serviceIsActive(&es))
                     check(smGetService(&es, "es"), "Could not open the Switch ticket service");
                 bool existing = false;
@@ -499,7 +531,7 @@ namespace install
                 if (!cert.empty())
                     package.read(found->cert.offset, cert.data(), cert.size());
 
-                check_cancel(progress);
+                check_cancel(progress.cancel);
                 // Reserve the rollback entry before asking ES to change the license database.
                 imported_tickets.push_back(rights);
                 const Result result = import_ticket(es, ticket.data(), ticket.size(), cert.data(), cert.size());
@@ -511,7 +543,7 @@ namespace install
                 }
             }
 
-            void publish(const PackageMeta &meta)
+            void publish(const PackageMeta &meta, NcmStorageId location)
             {
                 for (auto &nca : ncas)
                 {
@@ -529,7 +561,7 @@ namespace install
 
                 // Add this content record to the owning game through NS.
                 struct Request { uint8_t event; uint8_t reserved[7]; uint64_t id; } request{3, {}, meta.application_id};
-                struct Record { NcmContentMetaKey key; uint8_t storage; uint8_t reserved[7]; } record{key, target, {}};
+                struct Record { NcmContentMetaKey key; uint8_t storage; uint8_t reserved[7]; } record{key, location, {}};
                 check(serviceDispatchIn(&manager, 16, request,
                       .buffer_attrs = { SfBufferAttr_HipcMapAlias | SfBufferAttr_In },
                       .buffers = { { &record, sizeof(record) } }), "Could not register the application in HOME");
@@ -544,18 +576,48 @@ namespace install
             return exists;
         }
 
-        void check_space(NcmContentStorage &storage, uint64_t needed)
+        uint64_t free_space(NcmContentStorage &storage)
         {
             s64 available = 0;
-            check(ncmContentStorageGetFreeSpaceSize(&storage, &available), "Could not check free space on microSD");
-            if (available < 0 || static_cast<uint64_t>(available) < needed)
-                throw std::runtime_error("Not enough space on microSD to install this package.");
+            check(ncmContentStorageGetFreeSpaceSize(&storage, &available), "Could not check free space");
+            if (available < 0)
+                throw std::runtime_error("The storage reported an invalid amount of free space.");
+            return static_cast<uint64_t>(available);
+        }
+
+        void check_space(uint64_t available, uint64_t needed)
+        {
+            if (available < needed)
+                throw std::runtime_error("Not enough free space on the selected storage.");
+        }
+
+        std::optional<Space> estimate_space(NcmStorageId location, const std::vector<Nca> &ncas,
+                                            const std::atomic<bool> &cancel)
+        {
+            try
+            {
+                ContentStorage storage(location);
+                uint64_t required = 0;
+                // CNMT is read during installation. Until then, include possible delta fragments.
+                for (const auto &nca : ncas)
+                {
+                    check_cancel(cancel);
+                    if (!content_exists(storage.handle, nca))
+                        required += nca.size;
+                }
+                return Space{required, free_space(storage.handle)};
+            }
+            catch (const std::exception &error)
+            {
+                diagnostics_log("Package space estimate failed: storage=%d: %s", location, error.what());
+                return std::nullopt;
+            }
         }
 
         FsRightsId stage(Session &session, const Package &package, Nca &nca, std::vector<u8> &buffer,
                          const uint8_t *hash, bool reuse, Progress &progress)
         {
-            check_cancel(progress);
+            check_cancel(progress.cancel);
             auto &storage = session.storage;
             if (reuse)
             {
@@ -575,13 +637,16 @@ namespace install
             sha256ContextCreate(&sha);
             uint64_t offset = 0;
             const auto process = [&](const uint8_t *data, size_t size) {
-                check_cancel(progress);
+                check_cancel(progress.cancel);
                 sha256ContextUpdate(&sha, data, size);
                 if (!reuse)
+                {
                     check(ncmContentStorageWritePlaceHolder(&storage, &nca.placeholder, offset, data, size),
-                          "Could not write game content to microSD");
+                          "Could not write game content");
+                    progress.written.fetch_add(size);
+                }
                 offset += size;
-                progress.written.fetch_add(size);
+                progress.processed.fetch_add(size);
             };
             if (nca.ncz && !reuse)
                 nca.ncz->restore(process, progress.cancel);
@@ -589,11 +654,11 @@ namespace install
             {
                 while (offset < nca.size)
                 {
-                    check_cancel(progress);
+                    check_cancel(progress.cancel);
                     const auto size = static_cast<size_t>(std::min<uint64_t>(buffer.size(), nca.size - offset));
                     if (reuse)
                         check(ncmContentStorageReadContentIdFile(&storage, buffer.data(), size, &nca.id, offset),
-                              "Could not verify existing content on microSD");
+                              "Could not verify existing content");
                     else
                         package.read(nca.offset + offset, buffer.data(), size);
                     process(buffer.data(), size);
@@ -612,43 +677,39 @@ namespace install
             return rights.rights_id;
         }
 
-        void install_package(const std::string &path, uint64_t expected_size, Progress &progress, bool &cleanup_failed)
+        void run_install(const std::string &path, uint64_t expected_size, Destination destination,
+                         Progress &progress, bool &cleanup_failed)
         {
             if (appletGetAppletType() != AppletType_Application && appletGetAppletType() != AppletType_SystemApplication)
                 throw std::runtime_error("Launch nxtor in Application Mode to install packages.");
             const Package package(path);
             std::vector<TicketFiles> tickets;
-            auto ncas = package.toc(expected_size, tickets);
-            const auto is_meta = [](const Nca &nca) { return nca.metadata; };
-            if (std::count_if(ncas.begin(), ncas.end(), is_meta) != 1)
-                throw std::runtime_error("Select a single game, update, or DLC file.");
-            for (auto &nca : ncas)
-                package.prepare_compression(nca);
-            auto &meta_nca = *std::find_if(ncas.begin(), ncas.end(), is_meta);
+            auto ncas = package.prepare(expected_size, tickets, progress.cancel);
+            auto &meta_nca = *std::find_if(ncas.begin(), ncas.end(), [](const Nca &nca) { return nca.metadata; });
 
-            Session session{ncas, cleanup_failed};
-            check(ncmInitialize(), "Could not open the content manager");
-            session.ncm = true;
+            const auto location = storage_id(destination);
+            const auto other_location = destination == Destination::Nand ? NcmStorageId_SdCard : NcmStorageId_BuiltInUser;
+            const ContentManager content_manager;
+            ContentStorage storage(location);
+            Session session{ncas, cleanup_failed, storage.handle};
             check(nsInitialize(), "Could not open the application manager");
             session.ns = true;
             check(nsGetApplicationManagerInterface(&session.manager), "Could not open application registration");
-            check(ncmOpenContentStorage(&session.storage, target), "Could not open microSD content storage");
-            check(ncmOpenContentMetaDatabase(&session.db, target), "Could not open the microSD content database");
-            check(ncmOpenContentMetaDatabase(&session.internal_db, NcmStorageId_BuiltInUser),
-                  "Could not open the internal content database");
+            check(ncmOpenContentMetaDatabase(&session.db, location), "Could not open the selected content database");
+            check(ncmOpenContentMetaDatabase(&session.other_db, other_location), "Could not open the other content database");
 
             std::vector<u8> buffer(1024 * 1024);
             const bool reuse_meta = content_exists(session.storage, meta_nca);
             if (!reuse_meta)
-                check_space(session.storage, meta_nca.size);
+                check_space(free_space(session.storage), meta_nca.size);
             const auto meta_rights = stage(session, package, meta_nca, buffer, nullptr, reuse_meta, progress);
             if (meta_nca.staged)
-                check(ncmContentStorageFlushPlaceHolder(&session.storage), "Could not flush the title metadata to microSD");
+                check(ncmContentStorageFlushPlaceHolder(&session.storage), "Could not flush the title metadata");
             // A rights-encrypted metadata archive needs its ticket before Horizon can mount it.
             session.authorize(package, tickets, meta_rights, progress);
             const PackageMeta meta(MetaFile{}.read(session.storage, meta_nca), meta_nca);
             check_installed_version(session.db, meta);
-            check_installed_version(session.internal_db, meta);
+            check_installed_version(session.other_db, meta);
 
             struct Job { Nca *archive; const u8 *hash; bool reuse; };
             std::vector<Job> plan;
@@ -656,6 +717,7 @@ namespace install
             uint64_t work_size = meta_nca.size, required_space = 0;
             for (const auto &content : meta.contents)
             {
+                check_cancel(progress.cancel);
                 const auto found = std::find_if(ncas.begin(), ncas.end(), [&](const Nca &nca) {
                     return !nca.metadata && same_id(nca.id, content.info.content_id);
                 });
@@ -678,8 +740,12 @@ namespace install
             }
             if (matched.size() + 1 != ncas.size())
                 throw std::runtime_error("The package contains archives absent from its CNMT.");
-            check_space(session.storage, required_space);
+            const auto available = free_space(session.storage);
+            const uint64_t staged_meta_size = reuse_meta ? 0 : meta_nca.size;
+            progress.required.store(required_space + staged_meta_size);
+            progress.available.store(available + staged_meta_size);
             progress.total.store(work_size);
+            check_space(available, required_space);
 
             std::vector<FsRightsId> needed_rights;
             for (const auto &[nca, hash, reuse] : plan)
@@ -692,14 +758,17 @@ namespace install
                     }))
                     needed_rights.push_back(rights);
             }
-            check(ncmContentStorageFlushPlaceHolder(&session.storage), "Could not flush staged content to microSD");
+            check(ncmContentStorageFlushPlaceHolder(&session.storage), "Could not flush staged content");
             for (const auto &rights : needed_rights)
                 session.authorize(package, tickets, rights, progress);
             progress.committing.store(true);
-            check_cancel(progress);
-            session.publish(meta);
-            diagnostics_log("Package installed on microSD: title=%016" PRIx64 " application=%016" PRIx64
-                            " type=0x%02x version=%u", meta.key.id, meta.application_id, meta.key.type, meta.key.version);
+            check_cancel(progress.cancel);
+            session.publish(meta, location);
+            s64 available_after = 0;
+            if (R_SUCCEEDED(ncmContentStorageGetFreeSpaceSize(&session.storage, &available_after)) && available_after >= 0)
+                progress.available_after = static_cast<uint64_t>(available_after);
+            diagnostics_log("Package installed: storage=%d title=%016" PRIx64 " application=%016" PRIx64
+                            " type=0x%02x version=%u", location, meta.key.id, meta.application_id, meta.key.type, meta.key.version);
         }
     }
 
@@ -725,23 +794,48 @@ namespace install
             return;
 
         const auto orphaned = std::make_unique<bool[]>(ids.size());
-        std::vector<uint8_t> installed(ids.size());
+        std::vector<uint8_t> on_micro_sd(ids.size()), on_nand(ids.size());
         if (R_FAILED(ncmInitialize()))
             return;
-        find_registered_metadata(NcmStorageId_SdCard, ids, orphaned.get(), installed, cancel);
-        find_registered_metadata(NcmStorageId_BuiltInUser, ids, orphaned.get(), installed, cancel);
+        find_registered_metadata(NcmStorageId_SdCard, ids, orphaned.get(), on_micro_sd, cancel);
+        find_registered_metadata(NcmStorageId_BuiltInUser, ids, orphaned.get(), on_nand, cancel);
         ncmExit();
 
         for (size_t i = 0; i < count; ++i)
-            packages[i].installed = package_ids[i] && installed[*package_ids[i]];
+        {
+            packages[i].installed_on_micro_sd = package_ids[i] && on_micro_sd[*package_ids[i]];
+            packages[i].installed_on_nand = package_ids[i] && on_nand[*package_ids[i]];
+        }
     }
 
-    std::string package_to_sd(const std::string &path, uint64_t expected_size, Progress &progress)
+    std::string estimate_package(const std::string &path, uint64_t expected_size, Estimates &estimates,
+                                 const std::atomic<bool> &cancel)
+    {
+        try
+        {
+            const Package package(path);
+            std::vector<TicketFiles> tickets;
+            const auto ncas = package.prepare(expected_size, tickets, cancel);
+            check_cancel(cancel);
+            const ContentManager content_manager;
+            estimates.micro_sd = estimate_space(NcmStorageId_SdCard, ncas, cancel);
+            check_cancel(cancel);
+            estimates.nand = estimate_space(NcmStorageId_BuiltInUser, ncas, cancel);
+            return {};
+        }
+        catch (const std::exception &error)
+        {
+            return error.what();
+        }
+    }
+
+    std::string install_package(const std::string &path, uint64_t expected_size, Destination destination,
+                                Progress &progress)
     {
         bool cleanup_failed = false;
         try
         {
-            install_package(path, expected_size, progress, cleanup_failed);
+            run_install(path, expected_size, destination, progress, cleanup_failed);
             return {};
         }
         catch (const std::exception &error)

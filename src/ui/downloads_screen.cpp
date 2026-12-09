@@ -295,11 +295,11 @@ namespace ui
                 row.view->setHighlightCornerRadius(6);
                 row.view->setFocusable(true);
                 row.view->setVisibility(brls::Visibility::GONE);
-                row.view->registerAction("Install", brls::BUTTON_A, [file = &row](brls::View *) {
+                row.view->registerAction("Install", brls::BUTTON_A, [this, file = &row](brls::View *) {
                     if (file->install_path.empty())
                         return false;
-                    open_package_install(file->display_name, file->install_path, file->file_size, [file] {
-                        file->installed->setVisibility(brls::Visibility::VISIBLE);
+                    open_package_install(file->display_name, file->install_path, file->file_size, [this] {
+                        refresh_installed();
                     });
                     return true;
                 });
@@ -311,7 +311,7 @@ namespace ui
                 row.size = label("", 16, true);
                 row.size->setMarginLeft(16);
                 row.size->setShrink(0);
-                row.installed = label("Installed", 16, true);
+                row.installed = label("", 16, true);
                 row.installed->setTextColor(installed_color);
                 row.installed->setMarginLeft(12);
                 row.installed->setShrink(0);
@@ -480,6 +480,11 @@ namespace ui
             hints.emplace_back("B", "Back");
             set_hints(*help, std::move(hints));
             brls::Application::giveFocus(rows[0].view);
+            refresh_installed();
+        }
+
+        void refresh_installed()
+        {
             if (installed_worker)
                 cancel_installed_scan.store(true);
             else
@@ -523,8 +528,15 @@ namespace ui
                 return;
             }
             for (size_t i = 0; i < page_size; ++i)
-                if (scanned_packages[i].installed)
-                    rows[i].installed->setVisibility(brls::Visibility::VISIBLE);
+            {
+                const auto &package = scanned_packages[i];
+                if (!package.installed_on_micro_sd && !package.installed_on_nand)
+                    continue;
+                const char *location = package.installed_on_nand && package.installed_on_micro_sd ? "NAND, microSD"
+                                     : package.installed_on_nand ? "NAND" : "microSD";
+                rows[i].installed->setText(std::string("Installed (") + location + ")");
+                rows[i].installed->setVisibility(brls::Visibility::VISIBLE);
+            }
         }
 
         bool turn(int direction)
